@@ -118,7 +118,7 @@ pBases create_unique_id(pVariant vc);
  * @param phase_set_id
  * @return
  */
-pVariant phase_vc(pVariant vc, pBases id, PhaseGroup phase_gt, int32_t phase_set_id);
+pVariant phase_vc(pVariant vc, pBases id, PhaseGroup phase_gt, int64_t phase_set_id);
 
 /*!
  * @brief 检测是否为变异等位基因

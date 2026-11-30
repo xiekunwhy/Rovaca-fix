@@ -12,7 +12,7 @@ typedef struct PhasedData
 {
     pBases pid;
     const char* pgt;
-    int32_t ps;
+    int64_t ps;
 } PhasedData, *pPhasedData;
 
 class Genotype
@@ -78,6 +78,7 @@ public:
     int32_t count_allele(pAllele a) const;
 
     bool is_phased() const { return _phased; }
+    int64_t phased_ps() const { return (_phased && _phased_data) ? _phased_data->ps : INVALID_INT; }
     /** @return true if all observed alleles are the same (regardless of whether they are ref or alt); if any alleles are no-calls, this
      * method will return false. */
     bool is_hom() { return is_hom_ref() || is_hom_var(); }

@@ -97,10 +97,16 @@ void gvcf_info2bcf(pInfoData info, bcf1_t* rec);
 bcf1_t* variant2bcf(bam_hdr_t* bam_header, bcf_hdr_t* vcf_header, pVariant vc, bcf1_t* b);
 
 /*!
- * @brief 非变异点转bcf1_t
+ * @brief 非变异点转bcf1_t（仅支持 <= INT32_MAX - 1 的 32-bit INFO/END）
  */
 bcf1_t* variant2bcf(bam_hdr_t* bam_header, bcf_hdr_t* vcf_header, int32_t tid, int64_t pos, pAllele ref, int64_t block_end, int32_t dp,
                     int32_t gq, int32_t min_dp, const std::vector<int32_t>& pls, bcf1_t* b);
+
+/*!
+ * @brief 直接将 GVCF hom-ref 区间块格式化为 VCF 文本行追加到 kstring_t，原生支持 >2GB 64-bit POS 与 END，且免除 bcf1_t 编解码开销
+ */
+void format_hom_ref_gvcf_line(bam_hdr_t* bam_header, int32_t tid, int64_t pos, pAllele ref, int64_t block_end, int32_t ploidy,
+                              int32_t dp, int32_t gq, int32_t min_dp, const std::vector<int32_t>& pls, kstring_t* s);
 
 }  // namespace AdapterUtils
 

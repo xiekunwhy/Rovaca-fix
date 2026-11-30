@@ -152,24 +152,31 @@ CalledHaplotypes GermlineGenotyingEngine::assign_genotype_likelihoods(pRHLikelih
         merged_alleles_list_size_before_possible_trimming = merged_vc->allele_num();
         AlleleToHaplotypeVectorMap allele_mapper = AssemblyBasedCallerUtils::create_allele_mapper(haplotypes, merged_vc, loc, !esd);
 
+        contig_length = static_cast<int64_t>(sam_hdr_tid2len(_header, merged_vc->get_tid()));
+        variant_calling_relevant_overlap = SimpleInterval::create(*merged_vc, _pool)->expand_within_contig(irom, contig_length, _pool);
+
         int32_t total_allele_count = static_cast<int32_t>(merged_vc->allele_num()) + (erc ? 1 : 0);
         if (ROVACA_UNLIKELY(total_allele_count >= s_maximum_allele ||
                             safe_genotype_count(ploidy, total_allele_count) > _args->max_genotype_count)) {
-            int32_t target_allele_num = 2;
-            while (target_allele_num + 1 + (erc ? 1 : 0) < s_maximum_allele &&
-                   safe_genotype_count(ploidy, target_allele_num + 1 + (erc ? 1 : 0)) <= _args->max_genotype_count) {
-                ++target_allele_num;
+            int32_t target_alt_num = 0;
+            while (1 + (target_alt_num + 1) + (erc ? 1 : 0) < s_maximum_allele &&
+                   safe_genotype_count(ploidy, 1 + (target_alt_num + 1) + (erc ? 1 : 0)) <= _args->max_genotype_count) {
+                ++target_alt_num;
             }
-            merged_vc = remove_alt_alleles_if_too_many_genotypes(target_allele_num - 1, allele_mapper, merged_vc, _pool);
+            if (target_alt_num <= 0) {
+                continue;
+            }
+            pRALikelihoods pre_ra = rh_likelihoods->marginalize(merged_vc->alleles(), allele_mapper);
+            pre_ra->retain_evidence(variant_calling_relevant_overlap);
+            merged_vc = remove_alt_alleles_if_too_many_genotypes(target_alt_num, allele_mapper, pre_ra, merged_vc, _pool);
             if (nullptr == merged_vc) continue;
             allele_mapper = AssemblyBasedCallerUtils::create_allele_mapper(haplotypes, merged_vc, loc, !esd);
+            variant_calling_relevant_overlap = SimpleInterval::create(*merged_vc, _pool)->expand_within_contig(irom, contig_length, _pool);
         }
 
         const AlleleVector& alleles = merged_vc->alleles();
         pRALikelihoods ra_likelihoods = rh_likelihoods->marginalize(alleles, allele_mapper);
 
-        contig_length = static_cast<int64_t>(sam_hdr_tid2len(_header, merged_vc->get_tid()));
-        variant_calling_relevant_overlap = SimpleInterval::create(*merged_vc, _pool)->expand_within_contig(irom, contig_length, _pool);
         ra_likelihoods->retain_evidence(variant_calling_relevant_overlap);
         ra_likelihoods->set_variant_calling_subset_used(variant_calling_relevant_overlap);
 
@@ -307,6 +314,10 @@ pVariant GermlineGenotyingEngine::calculate_genotypes(pVariant vc, const AlleleV
         reduced_vc->set_stop(vc->get_stop());
         reduced_vc->set_alleles(alleles_to_keep);
         reduced_vc->set_source_id(vc->source_id());
+        if (vc->db_id()) reduced_vc->set_id(vc->db_id());
+        if (vc->has_end_key()) reduced_vc->set_end_key(vc->end_key());
+        if (vc->has_log10_error()) reduced_vc->set_log10_error(vc->log10_error());
+        if (vc->info()) reduced_vc->set_info(vc->info());
         reduced_vc->set_genotype(reduced_genotypes);
     }
 
@@ -695,6 +706,7 @@ Int32ToReadVectorMap GermlineGenotyingEngine::overlapping_filtered_reads(const I
 
 pVariant GermlineGenotyingEngine::remove_alt_alleles_if_too_many_genotypes(int32_t max_alt_alleles_to_keep,
                                                                            const AlleleToHaplotypeVectorMap& allele_mapper,
+                                                                           pRALikelihoods ra_likelihoods,
                                                                            pVariant merged_vc, pMemoryPool pool)
 {
     if (max_alt_alleles_to_keep <= 0) {
@@ -708,14 +720,32 @@ pVariant GermlineGenotyingEngine::remove_alt_alleles_if_too_many_genotypes(int32
     struct ScoredAlt
     {
         pAllele allele;
+        double read_ll_gain;
         double best_score;
         size_t hap_count;
         size_t orig_idx;
     };
     std::vector<ScoredAlt> scored;
     scored.reserve(orig_alts.size());
+    const size_t n_samples = ra_likelihoods ? ra_likelihoods->number_of_samples() : 0U;
     for (size_t idx = 0; idx < orig_alts.size(); ++idx) {
         pAllele alt = orig_alts[idx];
+        double read_ll_gain = 0.0;
+        const size_t allele_idx = idx + 1U;  // index 0 is reference allele
+        if (ra_likelihoods && allele_idx < ra_likelihoods->number_of_alleles()) {
+            for (size_t si = 0; si < n_samples; ++si) {
+                const uint32_t ev_count = ra_likelihoods->sample_evidence_count(si);
+                const DoubleVector2D& mat = ra_likelihoods->sample_likelihoods(si);
+                const DoubleVector& ref_lk = mat.at(0);
+                const DoubleVector& alt_lk = mat.at(allele_idx);
+                for (uint32_t r = 0; r < ev_count; ++r) {
+                    const double diff = alt_lk[r] - ref_lk[r];
+                    if (diff > 0.0) {
+                        read_ll_gain += diff;
+                    }
+                }
+            }
+        }
         double best_score = NEGATIVE_INFINITY;
         size_t hap_count = 0;
         auto it = allele_mapper.find(alt);
@@ -727,10 +757,11 @@ pVariant GermlineGenotyingEngine::remove_alt_alleles_if_too_many_genotypes(int32
                 }
             }
         }
-        scored.push_back({alt, best_score, hap_count, idx});
+        scored.push_back({alt, read_ll_gain, best_score, hap_count, idx});
     }
 
     std::sort(scored.begin(), scored.end(), [](const ScoredAlt& a, const ScoredAlt& b) {
+        if (std::abs(a.read_ll_gain - b.read_ll_gain) > 1e-9) return a.read_ll_gain > b.read_ll_gain;
         if (a.best_score != b.best_score) return a.best_score > b.best_score;
         if (a.hap_count != b.hap_count) return a.hap_count > b.hap_count;
         return a.orig_idx < b.orig_idx;
@@ -751,6 +782,10 @@ pVariant GermlineGenotyingEngine::remove_alt_alleles_if_too_many_genotypes(int32
     pruned_vc->set_stop(merged_vc->get_stop());
     pruned_vc->set_alleles(kept_alleles);
     pruned_vc->set_source_id(merged_vc->source_id());
+    if (merged_vc->db_id()) pruned_vc->set_id(merged_vc->db_id());
+    if (merged_vc->has_end_key()) pruned_vc->set_end_key(merged_vc->end_key());
+    if (merged_vc->has_log10_error()) pruned_vc->set_log10_error(merged_vc->log10_error());
+    if (merged_vc->info()) pruned_vc->set_info(merged_vc->info());
     return pruned_vc;
 }
 

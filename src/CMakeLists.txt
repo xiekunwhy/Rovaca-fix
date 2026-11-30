@@ -71,8 +71,10 @@ target_link_options(${PACK_NAME} PRIVATE ${PACK_LINK_OPT})
 
 add_executable(${PROJECT_NAME} main.cpp)
 if(ROVACA_STATIC)
-    # 全静态：--whole-archive 保证静态初始化（工具注册表）不被丢弃
-    target_link_options(${PROJECT_NAME} PRIVATE -static -static-libgcc -static-libstdc++)
+    # 全静态：--whole-archive 保证静态初始化（工具注册表）不被丢弃；启用 ASan 时保留动态链接以加载运行时库
+    if(NOT ENABLE_ASAN)
+        target_link_options(${PROJECT_NAME} PRIVATE -static -static-libgcc -static-libstdc++)
+    endif()
     target_link_libraries(${PROJECT_NAME} PRIVATE
         -Wl,--whole-archive
         main IOStream haplotypecaller logger region assemble genotype writer pairhmm utils base bqsr

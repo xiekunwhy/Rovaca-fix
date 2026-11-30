@@ -25,7 +25,7 @@ public:
      * @return AssembleResult*
      */
     static AssembleResult* local_assemble(p_hc_apply assembler, p_hc_region_active_storage region, const uint8_t* chr_ref,
-                                          uint32_t chr_ref_len, const std::vector<bam1_t*>& region_reads, pMemoryPool mem,
+                                          hts_pos_t chr_ref_len, const std::vector<bam1_t*>& region_reads, pMemoryPool mem,
                                           AssembleReadsBuffer* reads_mem);
     /**
      * @brief 根据配置信息初始化Assemble模块参数。

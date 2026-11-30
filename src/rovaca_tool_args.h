@@ -113,6 +113,8 @@ public:
     const std::string& sample_name() const { return sample_name_; }
     double heterozygosity() const { return snp_heterozygosity_; }
     double indel_heterozygosity() const { return indel_heterozygosity_; }
+    int32_t max_genotype_count() const { return max_genotype_count_; }
+    int32_t max_alternate_alleles() const { return max_alternate_alleles_; }
 
 private:
     po::variables_map vm_;
@@ -147,6 +149,8 @@ private:
     std::string sample_name_{};
     double snp_heterozygosity_{0.001};
     double indel_heterozygosity_{0.000125};
+    int32_t max_genotype_count_{1024};
+    int32_t max_alternate_alleles_{6};
 
     static constexpr const int32_t DEFAULT_DBSNP_PREFETCH_SIZE = 10;
     static constexpr const int32_t DEFAULT_MAX_READS_DEPTH = 50;
@@ -162,6 +166,8 @@ private:
     static constexpr const argument_range COMPRESSION_LEVEL_RANGE = {0, 9};
     static constexpr const argument_range PLOIDY_RANGE = {1, 20};
     static constexpr const argument_range MIN_MAPPING_QUALITY_RANGE = {0, 255};
+    static constexpr const argument_range MAX_GENOTYPE_COUNT_RANGE = {2, INT32_MAX};
+    static constexpr const argument_range MAX_ALTERNATE_ALLELES_RANGE = {1, 49};
 
     static constexpr const char* INPUT_PATH_NAME = "input,I";
     static constexpr const char* OUTUT_PATH_NAME = "output,O";
@@ -196,6 +202,8 @@ private:
     static constexpr const char* SAMPLE_NAME = "sample-name";
     static constexpr const char* HETEROZYGOSITY = "heterozygosity";
     static constexpr const char* INDEL_HETEROZYGOSITY = "indel-heterozygosity";
+    static constexpr const char* MAX_GENOTYPE_COUNT = "max-genotype-count";
+    static constexpr const char* MAX_ALTERNATE_ALLELES = "max-alternate-alleles";
 };
 
 // clang-format off
@@ -234,7 +242,9 @@ inline RovacaToolArgs::RovacaToolArgs(int argc, char* argv[])
         MIN_MAPPING_QUALITY, po::value<int32_t>(&min_mapping_quality_)->default_value(20)->notifier([](const int32_t& value){valid_range(MIN_MAPPING_QUALITY, value, MIN_MAPPING_QUALITY_RANGE);}), "minimum mapping quality to keep reads, must be in [0, 255] (default: 20, same as GATK)")(
         SAMPLE_NAME, po::value<std::string>(&sample_name_)->default_value(""), "sample name override; defaults to @RG/SM, @RG/ID, or the input filename")(
         HETEROZYGOSITY, po::value<double>(&snp_heterozygosity_)->default_value(0.001), "SNP heterozygosity prior, must be in (0, 1) (default: 0.001)")(
-        INDEL_HETEROZYGOSITY, po::value<double>(&indel_heterozygosity_)->default_value(0.000125), "indel heterozygosity prior, must be in (0, 1) (default: 0.000125)");
+        INDEL_HETEROZYGOSITY, po::value<double>(&indel_heterozygosity_)->default_value(0.000125), "indel heterozygosity prior, must be in (0, 1) (default: 0.000125)")(
+        MAX_GENOTYPE_COUNT, po::value<int32_t>(&max_genotype_count_)->default_value(1024)->notifier([](const int32_t& value){valid_range(MAX_GENOTYPE_COUNT, value, MAX_GENOTYPE_COUNT_RANGE);}), "maximum number of genotypes to consider at any site (default: 1024)")(
+        MAX_ALTERNATE_ALLELES, po::value<int32_t>(&max_alternate_alleles_)->default_value(6)->notifier([](const int32_t& value){valid_range(MAX_ALTERNATE_ALLELES, value, MAX_ALTERNATE_ALLELES_RANGE);}), "maximum number of alternate alleles to genotype, must be in [1, 49] (default: 6)");
     
     bqsr.add_options()(BQSR_RECAL_TABLE, po::value<std::string>(&recal_table_),"bqsr recal table file.");
     all.add(haplotypecaller).add(bqsr);
@@ -306,6 +316,8 @@ inline void RovacaToolArgs::usage()
     std::cout << "      --sample-name <str>                     sample name override (default: @RG/SM, @RG/ID, or input filename)" << std::endl;
     std::cout << "      --heterozygosity <float>                SNP heterozygosity prior in (0, 1) (default: 0.001)" << std::endl;
     std::cout << "      --indel-heterozygosity <float>          indel heterozygosity prior in (0, 1) (default: 0.000125)" << std::endl;
+    std::cout << "      --max-genotype-count <int>              maximum number of genotypes at any site, >= 2 (default: 1024)" << std::endl;
+    std::cout << "      --max-alternate-alleles <int>           maximum number of alternate alleles in [1, 49] (default: 6)" << std::endl;
     std::cout << "      --emit-ref-confidence <str>             emit reference confidence score mode (default: NONE)" << std::endl;
     std::cout << "                                              available options: {NONE, GVCF}" << std::endl;
     std::cout << "      --nstreampool <int>                     iostream pool size, must be in [1, 20] (default: 10)" << std::endl;

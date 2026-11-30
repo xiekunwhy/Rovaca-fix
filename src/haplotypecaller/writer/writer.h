@@ -65,6 +65,8 @@ private:
 
     OutputFile out_;
     std::atomic<int32_t> last_id_back_;
+    std::atomic<bool> abort_{false};
+    std::mutex lifecycle_mutex_;
     std::thread* merge_thread_;
     int64_t spill_pid_{0};
     std::mutex spill_mutex_;

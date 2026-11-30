@@ -436,7 +436,7 @@ VariantVector AssemblyBasedCallerUtils::construct_phase_groups(const VariantVect
 
         pBases unique_id = create_unique_id(calls.at(indexes.at(0)));
 
-        int32_t phase_set_id = (int32_t)calls.at(indexes.at(0))->get_start();
+        int64_t phase_set_id = calls.at(indexes.at(0))->get_start();
 
         for (int32_t index : indexes) {
             pVariant original_call = calls.at(index);
@@ -462,7 +462,7 @@ pBases AssemblyBasedCallerUtils::create_unique_id(pVariant vc)
     return id;
 }
 
-pVariant AssemblyBasedCallerUtils::phase_vc(pVariant vc, pBases id, PhaseGroup phase_gt, int32_t phase_set_id)
+pVariant AssemblyBasedCallerUtils::phase_vc(pVariant vc, pBases id, PhaseGroup phase_gt, int64_t phase_set_id)
 {
     pGenotype g;
     pGenotypesContext genotypes = vc->genotype();

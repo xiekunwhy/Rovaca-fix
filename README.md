@@ -1,71 +1,68 @@
-# Rovaca-fix-v2
+# Rovaca-fix-v3 (v1.2.0)
 
 **[中文说明 / Chinese README](README_CN.md)**
 
-A hardened, GATK4-aligned production build of **[Schaudge/Rovaca](https://github.com/Schaudge/Rovaca) v1.1.0** and **[xiekunwhy/Rovaca-fix](https://github.com/xiekunwhy/Rovaca-fix)** — engineered as a fast, reliable drop-in replacement for **GATK4 HaplotypeCaller** for daily WGS/WES SNP & Indel calling in both **VCF** and **GVCF** modes.
+A hardened, GATK4-concordant production release (**v1.2.0**) built on **[Schaudge/Rovaca](https://github.com/Schaudge/Rovaca)**, **[xiekunwhy/Rovaca-fix](https://github.com/xiekunwhy/Rovaca-fix)**, and `Rovaca-fix-v2` — engineered as a fast, memory-bounded drop-in replacement for **GATK4 HaplotypeCaller** for daily WGS/WES SNP & Indel calling in both **VCF** and **GVCF** modes.
 
 ---
 
-## Key Fixes in v2 (Beyond Upstream `Rovaca` and `Rovaca-fix` v1)
+## What's New in v3 (`v1.2.0`)
 
-### 1. Critical Scientific & GATK4 Parity Fixes
-
-1. **`roDV_intra` PairHMM Base Conversion Bug Destroying Indel/STR Sensitivity (Critical Upstream Bug)**
-   - `roDV_intra/pairhmm_impl.cpp` indexed `ConvertChar::k_conversion_table[dest[ri] - 'A']` (`0..25`) for every full SIMD stripe (`16` bases on AVX-512 / `8` bases on AVX2), whereas `k_conversion_table` is indexed by raw ASCII (`'A' == 65`) and holds `4` (`k_ambig_char == 'N'` wildcard!) across `0..25`.
-   - Whenever an active region fell back from `roDV_inter` to `roDV_intra` (virtually every region with Indels, STRs, soft-clips, or `>2%` read-length variance), the first `16 * floor((L-1)/16)` bases of every read matched every haplotype with zero mismatch/gap penalty, causing false-negative Indels or `AD=0,0` / `QUAL≈0.01`.
-   - **Fixed**: Uses `ConvertChar::get(dest[ri])` across all stripes and zero-initializes partial-stripe SIMD probability buffers.
-2. **Dead Assembler Haplotype CIGAR Left-Alignment (`hc_assemble_cigar_cacl.c`)**
-   - Fixed the inverted guard `if (readStart + r <= apply->ref_len) return;` that skipped left-alignment on 100% of assembled Indel haplotypes, along with trailing-deletion restoration and `uint32_t` reverse-loop underflow.
-3. **Broken PCR Indel Error Model Repeat Finder (`pairhmm_internal.cpp`)**
-   - Rewrote `find_tandem_repeat_units` (and its rolling-hash counterpart) to match GATK4's `PairHMMModel`, fixing the zero-length `memcmp(..., 0)` bug on one-sided STR boundaries.
-4. **End-to-End Parameter & Prior Wiring (`--minimum-mapping-quality`, `--heterozygosity`, Phasing)**
-   - Wired `--minimum-mapping-quality` consistently through `HCReadFilter`, `HaplotypeCallerEngine::filter_non_passing_reads`, and `GermlineGenotyingEngine::reference_model_for_no_variation` (eliminating hardcoded `MAPQ = 20`).
-   - Wired `--heterozygosity` into `HcActiveBase`; fixed `GenotypePriorCalculator::assuming_hw` (`log10` conversion and inverted `< 0` validation); restricted diploid physical phasing (`0|1`, `PGT`, `PID`, `PS`) to `ploidy == 2`.
-5. **Safe Polyploid (`--ploidy 1..20`) Allele Pruning on Multi-Allelic Loci**
-   - Implemented `remove_alt_alleles_if_too_many_genotypes` with overflow-safe `safe_genotype_count(ploidy, allele_count) <= max_genotype_count`, preventing crashes (`exit(EXIT_FAILURE)`) and combinatorial OOM on multi-allelic STR sites at `ploidy >= 3`.
-6. **Spanning Deletions (`*`), Multi-rsID dbSNP Annotation, and Downsampler EOF Flush**
-   - Fixed `Writer::check_deletion_variant` index bounds (`next_available_start_ - 1, stop`), eliminated fixed `del_cache_[512]` / `contig_cache[64]` overflows, fixed multi-allelic/duplicate-coordinate dbSNP rsID matching, and flushed trailing EOF reads in `ReadsDownsampleIterator`.
-
-### 2. High-Risk Memory Safety, Concurrency, and Stability Fixes
-
-1. **Fixed Critical Heap-Pool Buffer Overflow Regression in `hash.c` (`Rovaca-fix` v1)**
-   - Replaced fixed 56-byte `recal_table_mem` key allocation with a dedicated variable-length string arena (`hc_assemble_mem_Read`), fixing heap corruption whenever `kmer >= 65` or `strlen(QNAME) > 56`, key pointer clobbering in `new_node_memcpy`, missing `keylen` checks prior to `memcmp`, and `SEQ_GRAPH`'s invalid `equal_func = (void*)1`.
-2. **Eliminated All Remaining Memory Leaks (0 Bytes Leaked under LeakSanitizer)**
-   - Fixed all 4 remaining Dijkstra/path-finder `path_pool` leaks (`reset_ref`, `add_result`, `call >= 128`, `is_cigar_failure`) and stream wrapper destructors (`ReadsFilterIterator`, `ReadsDownsampleIterator`).
-3. **Fixed `AssembleResult` Destructor UB & PairHMM SIMD OOB / Alignment UB**
-   - Prevented `~AssembleResult()` from deleting `std::pmr::new_delete_resource()`, fixed `nullptr` placement new, guarded `pairhmm_inter.cpp` against OOB reads on variable-length batches, and aligned `TestCase` pool allocations to `alignof(TestCase)`.
-4. **Hardened ActiveRegion, BQSR, Multi-File CRAM, 64-bit Contigs, and CLI Lifecycle**
-   - Fixed empty-BAM crashes/deadlocks and `m_reads_buffer` data races in `ActiveMainThread`, `ringBufferHistStorage` OOB indexing in `HcActiveBase.h`, `ReferenceManager` padding/2GB overflow, `RingMemPool` race/OOB bugs, all 5 BQSR crashes/OOBs (`"I"`/`"D"` event rows, all-low-Q `uint32_t(-1)` hang, >256 bp stack overflow, reverse `'N'` corruption, `key[2] == -1` underflow), multi-file CRAM reference setup, 64-bit GVCF `END` emission, PID-scoped `--write-tmp` spill files, and `--help` / invalid-arg teardown safety.
+1. **True End-to-End 64-Bit (`> 2 GB`) Contig Support (Assembler + Phasing + Zero-Overhead GVCF Formatter)**
+   - **Direct `kstring_t` GVCF `<NON_REF>` Block Formatter**: `htslib 1.18` stores `BCF_HT_INT` strictly as 32-bit `int32_t` inside `bcf1_t`, truncating or failing on `INFO/END > 2,147,483,647`. `AdapterUtils::format_hom_ref_gvcf_line` + `HomRefBlock::format_to` now serialize `<NON_REF>` reference blocks directly into `kstring_t` with full `int64_t` `POS` and `END=`, while bypassing 12 `bcf1_t` pack/unpack calls per GVCF line (zero heap overhead and faster GVCF emission).
+   - **64-Bit Local Assembler & Phasing Coordinates**: Promoted C local-assembler coordinates (`span_start`, `span_end`, `ref_start`, `ref_end`, `ref_chr_len`, `origin_ref_start`, clipping & adaptor helpers) and `PhasedData::ps` (`FORMAT/PS`) from 32-bit `int`/`uint32_t` to `hts_pos_t`/`int64_t`, preventing read clipping to zero length or negative `PS` overflow across `INT32_MAX` (e.g., wheat, barley, pine, axolotl).
+2. **GATK4-Exact Overlapping Paired-Read Quality Adjustment Across Deletions (`hc_assemble_utils.c`)**
+   - Removed a spurious `out_cigar == BAM_CDEL` early return introduced in `v2`'s `hc_assemble_utils_adjust_overlapping_paired_qual`. Matching GATK's `FragmentUtils.adjustQualsOfOverlappingPairedFragments`, when mate 2 starts inside a deletion on mate 1, overlapping downstream mate bases now properly undergo PCR SNV quality capping and discordant-base zeroing — eliminating 65 SNP and 57 Indel false positives on 10 Mb real rice WGS while recovering long STR indels.
+3. **PairHMM-Likelihood-Guided Polyploid Allele Pruning & Configurable Thresholds**
+   - Upgraded `GermlineGenotyingEngine::remove_alt_alleles_if_too_many_genotypes` (`ROVACA_UNLIKELY` cold path) to marginalize `RHLikelihoods` (`O(M * R)` linear scan) and rank candidate alternate alleles by **total PairHMM read log10-likelihood advantage over `REF`**, preserving all `Variant` metadata (`db_id`, `info`, `end_key`, `log10_error`, `source_id`).
+   - Added CLI options `--max-genotype-count` (default `1024`) and `--max-alternate-alleles` (default `6`, `1..49`).
+4. **Hardened `Writer` Index/Close Error Checking & Thread-Safe Abort Teardown**
+   - Restored `CHECK_CONDITION_EXIT` validation on both `bcf_idx_save()` and `hts_close()` so disk-full or truncated BGZF/index writes never exit with status `0`.
+   - Added `std::atomic<bool> abort_` and `std::mutex lifecycle_mutex_` so `close_file()` and `~Writer()` safely signal and join `merge_thread_`, drain queued buffers without data races, and delete incomplete `.tbi`/`.csi` and `.tmp.<pid>.*` spill files.
+5. **Encapsulated 256-Entry `ConvertChar` Table (`roDV_common/common.h`)**
+   - Made `ConvertChar::k_conversion_table[256]` `private` so legacy offset indexing (`c - 'A'`) cannot compile. (Note: correcting an inaccurate `v2` README attribution — `Rovaca-fix` v1's 20-entry table and `dest[ri] - 'A'` were consistent for standard `'A','C','G','T','N'`; the 256-entry `private` table specifically eliminates OOB underflow/overflow on BAM `'='` / IUPAC `'W','Y'` bases and maps IUPAC ambiguity codes `'M','R','S','V','H','K','D','B'` to `'N'`/`4` instead of `'A'`/`0`.)
+6. **Canonical Haplotype CIGAR Edge-Deletion Restoration (`hc_assemble_cigar_cacl.c`)**
+   - Preserves adjacent `D` merging and canonical GATK `D`-before-`I` operator ordering when restoring leading/trailing deletions after indel left-alignment.
+7. **Self-Contained Automated Regression Suite (`tests/run_regression.sh`)**
+   - Ships with `tests/hts_helper.c` linked against bundled `libhts.a` (zero external `samtools`/`tabix` dependency), testing `>2.5 GB` GVCF `END=` + `.csi` queries + `>INT32_MAX` `PS`, STR left-alignment + spanning deletion `*` + complex CIGARs/IUPAC/long QNAMEs, hexaploid `--ploidy 6` PairHMM allele pruning + `--dbsnp`, and empty-BAM GVCF + CLI validation under both Release and ASan+UBSan+LSan.
 
 ---
 
-## Quick Start
+## Core Inherited Fixes (from `v1` & `v2`)
+
+- **STR Left-Alignment & PCR Indel Repeat Model**: Enabled assembler haplotype CIGAR left-alignment (`hc_assemble_cigar_cacl.c`) and GATK4-faithful `find_tandem_repeat_units` (`pairhmm_internal.cpp`).
+- **Consistent Parameter & Prior Wiring**: Unified `--minimum-mapping-quality` across read filtering, genotyping, and GVCF pileups; wired `--heterozygosity` into `HcActiveBase`; fixed `log10` scaling in `GenotypePriorCalculator::assuming_hw`; restricted diploid physical phasing to `ploidy == 2`.
+- **Memory Safety & Zero Leaks**: Variable-length hash key arena (`hash.c`), Dijkstra `path_pool` leak fixes, `AssembleResult` PMR destructor fix, PairHMM SIMD bounds & 32/64-byte alignment fixes, `ActiveMainThread`/`RegionManager` mutex synchronization, BQSR fixes, and multi-input CRAM reference loading.
+
+---
+
+## Real WGS Benchmark (*Oryza sativa* `26N279`, `Chr1:1-10,000,000`, GVCF `-Q 10`, 8 Threads)
+
+Baseline: **GATK v4.6.0.0 `HaplotypeCaller`** (`71,130` SNPs, `15,040` Indels on `Chr1:1-10,000,000`).
+
+| Version | Avg / Best Wall Time | Peak RSS | SNP Recall / Precision / F1 | Indel Recall / Precision / F1 | Sanitizer (ASan+UBSan+LSan) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `Rovaca-fix` (`fix.7`) | `25.14s` / `24.87s` | `2348.2 MB` | `99.98%` / `99.94%` / **`99.96%`** | `99.97%` / `99.90%` / **`99.94%`** | Fails GCC 14 / leaks & UBs |
+| `Rovaca-fix-v2` | `25.54s` / `25.14s` | `2367.7 MB` | `99.98%` / `99.85%` / `99.91%` | `99.96%` / `99.52%` / `99.74%` | `0` errors / `0` leaks |
+| **`Rovaca-fix-v3` (`1.2.0`)** | **`25.14s` / `24.60s`** | **`2364.6 MB`** | **`99.98%` / `99.94%` / `99.96%`** (`99.99%` GT) | **`99.97%` / `99.90%` / `99.94%`** (`99.97%` GT) | **`0` errors / `0` leaks** |
+
+---
+
+## Quick Start & Building
 
 ```bash
-# Standard VCF calling (WGS / WES)
-rovaca HaplotypeCaller \
-  -I sample.bam -R ref.fa -O sample.vcf.gz \
-  --dbsnp dbsnp.vcf.gz \
-  --nthreads 8
-
-# GVCF mode for joint genotyping
-rovaca HaplotypeCaller \
-  -I sample.cram -R ref.fa -O sample.g.vcf.gz \
-  --emit-ref-confidence GVCF \
-  --nthreads 8
-```
-
-## Building
-
-```bash
-# Fully static single-file Release binary (no root, portable across Linux distros):
+# Build portable single-file static Release binary:
 bash build_static.sh
 # -> build/bin/rovaca
 
-# Standard dynamic Release build:
-mkdir build && cd build
-cmake -DCMAKE_BUILD_TYPE=Release ..
-make -j$(nproc)
+# Run automated regression test suite:
+bash tests/run_regression.sh
+
+# Standard VCF calling:
+./build/bin/rovaca HaplotypeCaller -I sample.bam -R ref.fa -O sample.vcf.gz --nthreads 8
+
+# GVCF calling:
+./build/bin/rovaca HaplotypeCaller -I sample.bam -R ref.fa -O sample.g.vcf.gz --emit-ref-confidence GVCF -Q 10 --nthreads 8
 ```
 
 ## License

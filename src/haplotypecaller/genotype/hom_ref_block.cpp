@@ -17,7 +17,7 @@ namespace rovaca
 HomRefBlock::HomRefBlock(pVariant start_vc, int32_t lower_gq_bound, int32_t upper_gq_bound, int32_t default_ploidy)
     : tid_(start_vc->get_tid())
     , start_(start_vc->get_start())
-    , end_(start_vc->get_stop())
+    , end_(start_vc->has_end_key() ? start_vc->end_key() : start_vc->get_stop())
     , ref_allele_(start_vc->ref_allele())
     , alt_allele_(start_vc->biallelic_alt())
     , lower_gq_bound_(lower_gq_bound)
@@ -26,7 +26,7 @@ HomRefBlock::HomRefBlock(pVariant start_vc, int32_t lower_gq_bound, int32_t uppe
     , min_gq_(INVALID_INT)
     , min_dp_(INT32_MAX)
     , dps_()
-    , min_pls_(HOM_PL_COUNT)
+    , min_pls_(static_cast<size_t>(std::max(1, ploidy_) + 1), 0)
 {
     pGenotype g = start_vc->genotype()->at(0);
     if (g->has_dp()) {
@@ -84,6 +84,14 @@ bcf1_t *HomRefBlock::to_variant(bcf_hdr_t *vcf_herder, bam_hdr_t *bam_herder, [[
     int32_t dp = median_dp();
     int32_t min_dp = (min_dp_ == INT32_MAX) ? 0 : min_dp_;
     return AdapterUtils::variant2bcf(bam_herder, vcf_herder, tid_, start_, ref_allele_, end_, dp, gq, min_dp, min_pls_, b);
+}
+
+void HomRefBlock::format_to(bam_hdr_t *bam_herder, bool floor_blocks, kstring_t *s) const
+{
+    int32_t gq = !floor_blocks ? min_gq() : gq_lowerbound();
+    int32_t dp = median_dp();
+    int32_t min_dp = (min_dp_ == INT32_MAX) ? 0 : min_dp_;
+    AdapterUtils::format_hom_ref_gvcf_line(bam_herder, tid_, start_, ref_allele_, end_, ploidy_, dp, gq, min_dp, min_pls_, s);
 }
 
 int32_t HomRefBlock::median_dp() const

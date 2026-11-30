@@ -5,3 +5,6 @@ third_lib/boost/
 *.deb
 src/version.h
 build-debug/
+__pycache__/
+*.pyc
+

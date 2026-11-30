@@ -66,25 +66,25 @@ p_hc_apply hc_apply_init()
  * @brief set target region and reference
  * note: ref now refers to the reference on the target region.
  */
-int hc_apply_set_target(p_hc_apply apply, p_hc_region_active_storage region, uint8_t* ref, uint32_t char_ref_len)
+int hc_apply_set_target(p_hc_apply apply, p_hc_region_active_storage region, uint8_t* ref, hts_pos_t char_ref_len)
 {
     if (!(apply && region)) {
         return -1;
     }
 
-    apply->ref_start = assemble_max((int32_t)region->paddedSpan.start - HC_APPLY_REFERENCE_PADDING, (int32_t)1);
-    apply->ref_end = assemble_min(char_ref_len, region->paddedSpan.end + HC_APPLY_REFERENCE_PADDING);
+    apply->ref_start = assemble_max(region->paddedSpan.start - (hts_pos_t)HC_APPLY_REFERENCE_PADDING, (hts_pos_t)1);
+    apply->ref_end = assemble_min(char_ref_len, region->paddedSpan.end + (hts_pos_t)HC_APPLY_REFERENCE_PADDING);
     apply->ref_start -= 1;
     apply->ref_end -= 1;
 
     apply->region = region;
     apply->ref = ref + apply->ref_start;
-    apply->ref_len = apply->ref_end - apply->ref_start + 1;
+    apply->ref_len = (uint32_t)(apply->ref_end - apply->ref_start + 1);
 
     apply->span_start = apply->region->paddedSpan.start;
     apply->span_end = apply->region->paddedSpan.end;
     apply->ref_haplotype = ref + region->paddedSpan.start - 1;
-    apply->ref_hap_len = region->paddedSpan.end - region->paddedSpan.start + 1;
+    apply->ref_hap_len = (uint32_t)(region->paddedSpan.end - region->paddedSpan.start + 1);
     apply->ref_chr_len = char_ref_len;
     apply->reads_count = 0;
     return 0;

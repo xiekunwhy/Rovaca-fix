@@ -108,6 +108,14 @@ repair_cigar:
     }
     else {
         altSeq->st->cigar_len = 0;
+        if (altSeq->st->cigar_back_len == 0) {
+            int totalDel = totalLeadingDeletionsRemoved + totalTrailingDeletionsRemoved;
+            if (totalDel > 0) {
+                altSeq->st->cigar[0] = hc_assemble_utils_get_new_cigar(WORKER_SIGAR_STATUS_DELETION, totalDel);
+                altSeq->st->cigar_len = 1;
+            }
+            return;
+        }
         if (totalLeadingDeletionsRemoved > 0) {
             altSeq->st->cigar[altSeq->st->cigar_len] =
                 hc_assemble_utils_get_new_cigar(WORKER_SIGAR_STATUS_DELETION, totalLeadingDeletionsRemoved);
@@ -116,9 +124,30 @@ repair_cigar:
         memcpy(&altSeq->st->cigar[altSeq->st->cigar_len], altSeq->st->cigar_back, altSeq->st->cigar_back_len * sizeof(uint32_t));
         altSeq->st->cigar_len += altSeq->st->cigar_back_len;
         if (totalTrailingDeletionsRemoved > 0) {
-            altSeq->st->cigar[altSeq->st->cigar_len] =
-                hc_assemble_utils_get_new_cigar(WORKER_SIGAR_STATUS_DELETION, totalTrailingDeletionsRemoved);
-            altSeq->st->cigar_len += 1;
+            uint32_t lastIdx = altSeq->st->cigar_len - 1;
+            uint32_t lastOp = bam_cigar_op(altSeq->st->cigar[lastIdx]);
+            if (lastOp == WORKER_SIGAR_STATUS_DELETION) {
+                altSeq->st->cigar[lastIdx] = hc_assemble_utils_get_new_cigar(
+                    WORKER_SIGAR_STATUS_DELETION, bam_cigar_oplen(altSeq->st->cigar[lastIdx]) + totalTrailingDeletionsRemoved);
+            }
+            else if (lastOp == WORKER_SIGAR_STATUS_INSERTION) {
+                // Canonical GATK order: place deletion before adjacent insertion (merging if preceded by another deletion)
+                if (lastIdx > 0 && bam_cigar_op(altSeq->st->cigar[lastIdx - 1]) == WORKER_SIGAR_STATUS_DELETION) {
+                    altSeq->st->cigar[lastIdx - 1] = hc_assemble_utils_get_new_cigar(
+                        WORKER_SIGAR_STATUS_DELETION, bam_cigar_oplen(altSeq->st->cigar[lastIdx - 1]) + totalTrailingDeletionsRemoved);
+                }
+                else {
+                    altSeq->st->cigar[altSeq->st->cigar_len] = altSeq->st->cigar[lastIdx];
+                    altSeq->st->cigar[lastIdx] =
+                        hc_assemble_utils_get_new_cigar(WORKER_SIGAR_STATUS_DELETION, totalTrailingDeletionsRemoved);
+                    altSeq->st->cigar_len += 1;
+                }
+            }
+            else {
+                altSeq->st->cigar[altSeq->st->cigar_len] =
+                    hc_assemble_utils_get_new_cigar(WORKER_SIGAR_STATUS_DELETION, totalTrailingDeletionsRemoved);
+                altSeq->st->cigar_len += 1;
+            }
         }
     }
 }

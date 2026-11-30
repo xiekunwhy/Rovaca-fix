@@ -60,7 +60,7 @@ private:
 
     void emit_current_block(kstring_t* s);
 
-    bcf1_t* add_hom_ref_site(pVariant vc, pGenotype g);
+    void add_hom_ref_site(pVariant vc, pGenotype g, kstring_t* s);
 
     bool genotype_can_be_merged_in_current_block(pGenotype g);
 

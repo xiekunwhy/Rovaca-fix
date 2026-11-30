@@ -111,7 +111,7 @@ int hc_assemble_utils_read_is_unmapped(p_hc_apply_one_read read);
 void hc_assemble_utils_init_hc_read(p_hc_apply_one_read read);
 void hc_assemble_utils_hc_read_to_cache(p_hc_apply_one_read read);
 void hc_assemble_utils_clip_read(p_hc_apply_one_read read, uint32_t clip_start, uint32_t clip_end, clipping_type clip_type);
-void hc_assemble_utils_hard_clip_to_region(p_hc_apply_one_read read, int refStart, int refStop);
+void hc_assemble_utils_hard_clip_to_region(p_hc_apply_one_read read, hts_pos_t refStart, hts_pos_t refStop);
 p_hc_assemble_graph_kmer hc_assemble_utils_fill_kmer_by_read(p_hc_assemble_graph_read read, int kmerStart, p_hc_apply apply);
 p_assemble_vertex hc_assemble_utils_add_graph_vertex_by_kmer(p_hc_assemble_graph_kmer kmer_item, p_hc_apply apply);
 void hc_assemble_utils_simple_print_all_edge(p_hc_apply apply);
@@ -156,7 +156,7 @@ void hc_assemble_utils_hash_pt_new_node_memcpy(void* new_node, void* input_pt, i
 void hc_apply_main(p_hc_apply apply);
 void hc_apply_reset(p_hc_apply apply);
 p_hc_apply hc_apply_init();
-int hc_apply_set_target(p_hc_apply apply, p_hc_region_active_storage region, uint8_t* ref, uint32_t ref_len);
+int hc_apply_set_target(p_hc_apply apply, p_hc_region_active_storage region, uint8_t* ref, hts_pos_t ref_len);
 int hc_apply_set_region_reads(p_hc_apply apply, p_hc_apply_one_read run_read);
 void hc_apply_finit(p_hc_apply apply);
 
@@ -174,10 +174,10 @@ void hc_apply_finit(p_hc_apply apply);
 inline int hc_apply_utils_mate_read_is_unmapped(p_hc_apply_one_read read);
 void hc_apply_utils_hard_clip_adaptor_sequence(p_hc_apply_one_read read);
 int hc_apply_utils_has_well_defined_fragment_size(p_hc_apply_one_read read);
-int hc_apply_utils_get_soft_start(p_hc_apply_one_read read);
+hts_pos_t hc_apply_utils_get_soft_start(p_hc_apply_one_read read);
 void hc_assemble_utils_adjust_overlapping_paired_qual(p_hc_apply_one_read read1, p_hc_apply_one_read read2);
-void hc_apply_utils_clip_by_reference_coordinates(int refStart, int refStop, p_hc_apply_one_read read);
-void hc_apply_utils_init_region(p_hc_apply apply, p_hc_region_active_storage region, const uint8_t* chr_ref, uint32_t chr_ref_length);
+void hc_apply_utils_clip_by_reference_coordinates(hts_pos_t refStart, hts_pos_t refStop, p_hc_apply_one_read read);
+void hc_apply_utils_init_region(p_hc_apply apply, p_hc_region_active_storage region, const uint8_t* chr_ref, hts_pos_t chr_ref_length);
 
 /**
  * hc_assemble_read_threading_assembler.c

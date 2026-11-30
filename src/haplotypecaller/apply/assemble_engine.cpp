@@ -12,7 +12,7 @@ using namespace rovaca;
 p_hc_apply AssembleEngine::creat_assembler() { return hc_apply_init(); }
 void AssembleEngine::destory_assembler(p_hc_apply assembler) { hc_apply_finit(assembler); }
 AssembleResult* AssembleEngine::local_assemble(p_hc_apply assembler, p_hc_region_active_storage region, const uint8_t* chr_ref,
-                                               uint32_t chr_ref_len, const std::vector<bam1_t*>& region_reads, pMemoryPool mem,
+                                               hts_pos_t chr_ref_len, const std::vector<bam1_t*>& region_reads, pMemoryPool mem,
                                                AssembleReadsBuffer* reads_mem)
 {
     assembler->reads_buffer_mem = reads_mem;

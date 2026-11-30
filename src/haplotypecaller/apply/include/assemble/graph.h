@@ -8,6 +8,8 @@
 #ifndef __ASSEMBLE_LIB_GRAPH_H__
 #define __ASSEMBLE_LIB_GRAPH_H__
 
+#include <stdint.h>
+
 #include "hash.h"
 #include "list.h"
 #include "mem_pool_auto_enlarge.h"
@@ -146,7 +148,7 @@ typedef struct assemble_graph_t
     uint32_t seq_len;
     uint32_t ref_len;
     uint32_t cigar_len;
-    uint32_t origin_ref_start;
+    int64_t origin_ref_start;
     uint32_t origin_ref_len;
     // TODO:pooling
     uint8_t seq[ASSEMBLE_GRAPH_MAX_SEQ_LEN];

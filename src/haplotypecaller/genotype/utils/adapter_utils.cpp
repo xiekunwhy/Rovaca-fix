@@ -320,14 +320,12 @@ bcf1_t* AdapterUtils::variant2bcf(bam_hdr_t* bam_header, bcf_hdr_t* vcf_header, 
     // .. FILTER
     bcf_update_filter(vcf_header, rec, nullptr, 0);
     // .. INFO
-    if (block_end <= static_cast<int64_t>(INT32_MAX) - 1) {
-        int32_t end32 = static_cast<int32_t>(block_end);
-        ret = bcf_update_info_int32(vcf_header, rec, k_constan->k_end_key.c_str(), &end32, 1);
-        CHECK_CONDITION_EXIT(ret != 0, "bcf_update_info_int32: {}", k_constan->k_end_key.c_str());
-    }
-    else {
-        rec->rlen = static_cast<hts_pos_t>(block_end - rec->pos);
-    }
+    CHECK_CONDITION_EXIT(block_end > static_cast<int64_t>(INT32_MAX) - 1,
+                         "bcf1_t INFO/END in htslib 1.18 is 32-bit (got {}); use format_hom_ref_gvcf_line for >2GB coordinates",
+                         block_end);
+    int32_t end32 = static_cast<int32_t>(block_end);
+    ret = bcf_update_info_int32(vcf_header, rec, k_constan->k_end_key.c_str(), &end32, 1);
+    CHECK_CONDITION_EXIT(ret != 0, "bcf_update_info_int32: {}", k_constan->k_end_key.c_str());
     // .. FORMAT
     // hom-ref 块的 PL 个数为 ploidy + 1，据此写出 ploidy 个 0/0（bcf_gt_unphased(0)=2）
     const int32_t ploidy = pls.empty() ? HOM_GT_CUNT : int32_t(pls.size()) - 1;
@@ -351,6 +349,91 @@ bcf1_t* AdapterUtils::variant2bcf(bam_hdr_t* bam_header, bcf_hdr_t* vcf_header, 
     CHECK_CONDITION_EXIT(ret != 0, "bcf_update_info_int32: {}", k_constan->k_genotype_pl_key.c_str());
 
     return rec;
+}
+
+namespace
+{
+inline char* append_i64(char* p, int64_t val)
+{
+    uint64_t uval;
+    if (ROVACA_UNLIKELY(val < 0)) {
+        *p++ = '-';
+        uval = static_cast<uint64_t>(-(val + 1)) + 1ULL;
+    }
+    else {
+        uval = static_cast<uint64_t>(val);
+    }
+    char tmp[24];
+    int len = 0;
+    do {
+        tmp[len++] = static_cast<char>('0' + (uval % 10ULL));
+        uval /= 10ULL;
+    } while (uval != 0ULL);
+    while (len > 0) {
+        *p++ = tmp[--len];
+    }
+    return p;
+}
+}  // namespace
+
+void AdapterUtils::format_hom_ref_gvcf_line(bam_hdr_t* bam_header, int32_t tid, int64_t pos, pAllele ref, int64_t block_end,
+                                            int32_t ploidy, int32_t dp, int32_t gq, int32_t min_dp,
+                                            const std::vector<int32_t>& pls, kstring_t* s)
+{
+    CHECK_CONDITION_EXIT(tid < 0 || tid >= bam_header->n_targets, "invalid tid {} in format_hom_ref_gvcf_line", tid);
+    const int32_t eff_ploidy = !pls.empty() ? static_cast<int32_t>(pls.size()) - 1 : (ploidy > 0 ? ploidy : HOM_GT_CUNT);
+    CHECK_CONDITION_EXIT(eff_ploidy < 1 || eff_ploidy > 64, "unexpected ploidy {} in format_hom_ref_gvcf_line", eff_ploidy);
+
+    const char* chrom = bam_header->target_name[tid];
+    const size_t chrom_len = std::strlen(chrom);
+    const char ref_char = base2allele_str(ref->get_bases()->data[0])[0];
+    const int32_t filter_gq = std::min(gq, MAX_GENOTYPE_QUAL);
+
+    const size_t max_needed = chrom_len + 128U + static_cast<size_t>(eff_ploidy) * 2U + pls.size() * 12U;
+    int r_res = ks_resize(s, s->l + max_needed + 1U);
+    CHECK_CONDITION_EXIT(r_res != 0, "ks_resize failed in format_hom_ref_gvcf_line");
+
+    char* out = s->s + s->l;
+    std::memcpy(out, chrom, chrom_len);
+    out += chrom_len;
+    *out++ = '\t';
+    out = append_i64(out, pos);
+    std::memcpy(out, "\t.\t", 3);
+    out += 3;
+    *out++ = ref_char;
+    std::memcpy(out, "\t<NON_REF>\t.\t.\tEND=", 19);
+    out += 19;
+    out = append_i64(out, block_end);
+
+    if (ROVACA_LIKELY(!pls.empty())) {
+        std::memcpy(out, "\tGT:DP:GQ:MIN_DP:PL\t0", 21);
+        out += 21;
+    }
+    else {
+        std::memcpy(out, "\tGT:DP:GQ:MIN_DP\t0", 18);
+        out += 18;
+    }
+    for (int32_t i = 1; i < eff_ploidy; ++i) {
+        *out++ = '/';
+        *out++ = '0';
+    }
+    *out++ = ':';
+    out = append_i64(out, dp);
+    *out++ = ':';
+    out = append_i64(out, filter_gq);
+    *out++ = ':';
+    out = append_i64(out, min_dp);
+    if (ROVACA_LIKELY(!pls.empty())) {
+        *out++ = ':';
+        out = append_i64(out, pls[0]);
+        for (size_t i = 1, n = pls.size(); i < n; ++i) {
+            *out++ = ',';
+            out = append_i64(out, pls[i]);
+        }
+    }
+    *out++ = '\n';
+    *out = '\0';
+    s->l = static_cast<size_t>(out - s->s);
 }
 
 }  // namespace rovaca

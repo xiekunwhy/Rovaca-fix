@@ -89,7 +89,7 @@ Writer::Writer(bool index, int32_t compression_level, pHCArgs args, bam_hdr_t *b
 
 Writer::~Writer()
 {
-    cleanup_spill_files();
+    close_file();
 }
 
 std::string Writer::make_spill_filename(int32_t source_id) const
@@ -182,8 +182,16 @@ bool Writer::start()
 
 void Writer::stop()
 {
-    merge_thread_->join();
-    delete merge_thread_;
+    {
+        std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+        if (merge_thread_ != nullptr) {
+            if (merge_thread_->joinable()) {
+                merge_thread_->join();
+            }
+            delete merge_thread_;
+            merge_thread_ = nullptr;
+        }
+    }
 
     kstring_t *s;
     while ((s = ks_pool_.pop()) != nullptr) {
@@ -220,7 +228,7 @@ void Writer::merge_task_thread_call()
     // 只统计缓存在 discontinuous_result 中的乱序任务，作为积压量和落盘阈值
     size_t backlog_count = 0, spill_count = 0;
     auto last_mem_log = std::chrono::steady_clock::now();
-    while (expected_id != last_id_back_.load(std::memory_order_acquire)) {
+    while (!abort_.load(std::memory_order_relaxed) && expected_id != last_id_back_.load(std::memory_order_acquire)) {
         if (std::chrono::steady_clock::now() - last_mem_log >= std::chrono::minutes(5)) {
             last_mem_log = std::chrono::steady_clock::now();
             log_writer_mem_stats(backlog_count, spill_count);
@@ -319,33 +327,76 @@ void Writer::merge_task_thread_call()
         }
     }
 
+    const bool aborted = abort_.load(std::memory_order_acquire);
+    if (aborted) {
+        for (auto &kv : discontinuous_result) {
+            if (kv.second->cache != nullptr) {
+                push_bcf_cache(kv.second->cache);
+            }
+            delete kv.second;
+        }
+        discontinuous_result.clear();
+    }
+
     cleanup_spill_files();
     ks_free(&del_cache_);
     ks_free(&merge_ks);
 
-    if (spill_count > 0) {
+    if (spill_count > 0 && !aborted) {
         RovacaLogger::info("Writer spilled {} out-of-order result(s) to temporary files.", spill_count);
     }
 
-    if (!args_->idx_name.empty()) {
+    if (!aborted && !args_->idx_name.empty()) {
         ret = bcf_idx_save(out_.out_file);
         CHECK_CONDITION_EXIT(ret != 0, "failed to build index");
     }
-    hts_close(out_.out_file);
+    ret = hts_close(out_.out_file);
     out_.out_file = nullptr;
+    if (!aborted) {
+        CHECK_CONDITION_EXIT(ret != 0, "failed to close output file");
+    }
+    else if (!args_->idx_name.empty()) {
+        std::remove(args_->idx_name.c_str());
+    }
     bcf_hdr_destroy(out_.hdr);
     out_.hdr = nullptr;
 }
 
 void Writer::close_file()
 {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    if (merge_thread_ != nullptr) {
+        abort_.store(true, std::memory_order_release);
+        if (merge_thread_->joinable() && std::this_thread::get_id() != merge_thread_->get_id()) {
+            merge_thread_->join();
+            delete merge_thread_;
+            merge_thread_ = nullptr;
+        }
+    }
     cleanup_spill_files();
     if (out_.out_file) {
-        if (!args_->idx_name.empty()) {
-            bcf_idx_save(out_.out_file);
+        const bool aborted = abort_.load(std::memory_order_acquire);
+        if (!aborted && !args_->idx_name.empty()) {
+            int32_t idx_ret = bcf_idx_save(out_.out_file);
+            CHECK_CONDITION_EXIT(idx_ret != 0, "failed to build index");
         }
-        hts_close(out_.out_file);
+        int32_t close_ret = hts_close(out_.out_file);
         out_.out_file = nullptr;
+        if (!aborted) {
+            CHECK_CONDITION_EXIT(close_ret != 0, "failed to close output file");
+        }
+        else if (!args_->idx_name.empty()) {
+            std::remove(args_->idx_name.c_str());
+        }
+    }
+    if (out_.hdr) {
+        bcf_hdr_destroy(out_.hdr);
+        out_.hdr = nullptr;
+    }
+    kstring_t *s;
+    while ((s = ks_pool_.pop()) != nullptr) {
+        ks_free(s);
+        delete s;
     }
 }
 

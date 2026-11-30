@@ -214,6 +214,8 @@ void HaplotypeCaller::init_args()
     genotype_args->mapping_quality_threshold = rovaca_args_->minimum_mapping_quality();
     genotype_args->snp_heterozygosity = rovaca_args_->heterozygosity();
     genotype_args->indel_heterozygosity = rovaca_args_->indel_heterozygosity();
+    genotype_args->max_genotype_count = rovaca_args_->max_genotype_count();
+    genotype_args->max_alternate_alleles = rovaca_args_->max_alternate_alleles();
     genotype_args->sample_name = samplelist_.empty() ? rovaca_args_->sample_name() : samplelist_.front();
 
     if (hc_args->referenceConfidenceMode == ReferenceConfidenceMode::GVCF) {

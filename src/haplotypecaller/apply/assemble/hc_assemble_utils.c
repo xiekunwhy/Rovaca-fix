@@ -438,10 +438,10 @@ void hc_assemble_utils_hc_read_to_cache(p_hc_apply_one_read read)
  * @param refStop  the end of the variant region (inclusive)
  * @return the read hard clipped to the variant region (Could return an empty, unmapped read)
  */
-void hc_assemble_utils_hard_clip_to_region(p_hc_apply_one_read read, int refStart, int refStop)
+void hc_assemble_utils_hard_clip_to_region(p_hc_apply_one_read read, hts_pos_t refStart, hts_pos_t refStop)
 {
-    int start = read->pos_start;
-    int stop = hc_assemble_utils_read_get_end(read);
+    hts_pos_t start = read->pos_start;
+    hts_pos_t stop = hc_assemble_utils_read_get_end(read);
 
     if (start <= refStop && stop >= refStart) {
         if (start < refStart && stop > refStop) {
@@ -1070,5 +1070,7 @@ int hc_assemble_utils_compare_coordinates(p_hc_apply_one_read first, p_hc_apply_
         return refIndexDifference;
     }
 
-    return hc_assemble_utils_compare_int(first->pos_start, second->pos_start);
+    if (first->pos_start > second->pos_start) return 1;
+    if (first->pos_start < second->pos_start) return -1;
+    return 0;
 }

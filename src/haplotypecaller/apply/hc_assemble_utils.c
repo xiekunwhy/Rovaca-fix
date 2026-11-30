@@ -23,8 +23,8 @@
 static inline int hc_apply_utils_read_is_unmapped(p_hc_apply_one_read read);
 inline int hc_apply_utils_mate_read_is_unmapped(p_hc_apply_one_read read);
 static hts_pos_t hc_apply_utils_read_get_end(p_hc_apply_one_read read);
-static int hc_apply_utils_get_adaptor_boundary(p_hc_apply_one_read read);
-static int get_read_index_for_reference_coordinate(int alignmentStart, int refCoord, p_hc_apply_one_read read, int* out_cigar);
+static hts_pos_t hc_apply_utils_get_adaptor_boundary(p_hc_apply_one_read read);
+static int get_read_index_for_reference_coordinate(hts_pos_t alignmentStart, hts_pos_t refCoord, p_hc_apply_one_read read, int* out_cigar);
 
 /**
  * @brief read 是否unmapped
@@ -93,9 +93,9 @@ int hc_apply_utils_has_well_defined_fragment_size(p_hc_apply_one_read read)
  **/
 void hc_apply_utils_hard_clip_adaptor_sequence(p_hc_apply_one_read read)
 {
-    int adaptorBoundary = hc_apply_utils_get_adaptor_boundary(read);
+    hts_pos_t adaptorBoundary = hc_apply_utils_get_adaptor_boundary(read);
 
-    if (adaptorBoundary == INT_MIN || !(adaptorBoundary >= read->pos_start && adaptorBoundary <= hc_apply_utils_read_get_end(read))) {
+    if (adaptorBoundary == HTS_POS_MIN || !(adaptorBoundary >= read->pos_start && adaptorBoundary <= hc_apply_utils_read_get_end(read))) {
         return;
     }
     if (REVERSE_STRAND(&read->read)) {
@@ -146,35 +146,22 @@ static hts_pos_t hc_apply_utils_read_get_end(p_hc_apply_one_read read)
  * @return the reference coordinate for the adaptor boundary (effectively the first base IN the adaptor, closest to the read.
  * CANNOT_COMPUTE_ADAPTOR_BOUNDARY if the read is unmapped or the mate is mapped to another contig.
  */
-static int hc_apply_utils_get_adaptor_boundary(p_hc_apply_one_read read)
+static hts_pos_t hc_apply_utils_get_adaptor_boundary(p_hc_apply_one_read read)
 {
     if (!hc_apply_utils_has_well_defined_fragment_size(read)) {
-        return INT_MIN;
+        return HTS_POS_MIN;
     }
     else if (REVERSE_STRAND(&read->read)) {
         return HC_APPLY_UTILS_GET_MPOS(read) - 1;
     }
     else {
-        // insert_size换了数据类型，防止溢出，改labs
-        int insertSize = labs(read->insert_size);  // the inferred insert size can be negative if the mate is mapped before the read (so we
-                                                   // take the absolute value)
+        // insert_size换了数据类型，防止溢出，改llabs
+        hts_pos_t insertSize = llabs((long long)read->insert_size);
         return read->pos_start + insertSize;
     }
 }
 
-/**
- * Generic functionality to  clip a read, used internally by hardClipByReferenceCoordinatesLeftTail
- * and hardClipByReferenceCoordinatesRightTail. Should not be used directly.
- *
- * Note, it REQUIRES you to give the directionality of your hard clip (i.e. whether you're clipping the
- * left of right tail) by specifying either refStart < 0 or refStop < 0.
- *
- * @param refStart  first base to clip (inclusive)
- * @param refStop last base to clip (inclusive)
- * @param clippingOp clipping operation to be performed
- * @return a new read, without the clipped bases (May return empty, unclipped reads)
- */
-void hc_apply_utils_clip_by_reference_coordinates(int refStart, int refStop, p_hc_apply_one_read read)
+void hc_apply_utils_clip_by_reference_coordinates(hts_pos_t refStart, hts_pos_t refStop, p_hc_apply_one_read read)
 {
     int start;
     int stop;
@@ -224,27 +211,13 @@ void hc_apply_utils_clip_by_reference_coordinates(int refStart, int refStop, p_h
     hc_assemble_utils_clip_read(read, start, stop, HARDCLIP);
 }
 
-/**
- * Find the 0-based index within a read base array corresponding to a given 1-based position in the reference, along with the cigar operator
- * of the element containing that base.  If the reference coordinate occurs within a deletion, the first index after the deletion is
- * returned. Note that this treats soft-clipped bases as if they align with the reference, which is useful for hard-clipping reads with soft
- * clips.
- *
- * @param alignmentStart        The soft start of the read on the reference
- * @param cigar                 The read's cigar
- * @param refCoord              The target reference coordinate
- * @return                      If the reference coordinate occurs before the read start or after the read end {@code
- * CLIPPING_GOAL_NOT_REACHED}; if the reference coordinate falls within an alignment block of the read's cigar, the corresponding read
- * coordinate; if the reference coordinate falls within a deletion, the first read coordinate after the deletion.  Note: if the last cigar
- * element is a deletion (which isn't meaningful), it returns {@code CLIPPING_GOAL_NOT_REACHED}.
- */
-static int get_read_index_for_reference_coordinate(int alignmentStart, int refCoord, p_hc_apply_one_read read, int* out_cigar)
+static int get_read_index_for_reference_coordinate(hts_pos_t alignmentStart, hts_pos_t refCoord, p_hc_apply_one_read read, int* out_cigar)
 {
     uint32_t* cigar = read->cigar;
-    int firstReadPosOfElement = 0;              // inclusive
-    int firstRefPosOfElement = alignmentStart;  // inclusive
-    int lastReadPosOfElement = 0;               // exclusive
-    int lastRefPosOfElement = alignmentStart;   // exclusive
+    int firstReadPosOfElement = 0;                  // inclusive
+    hts_pos_t firstRefPosOfElement = alignmentStart;  // inclusive
+    int lastReadPosOfElement = 0;                   // exclusive
+    hts_pos_t lastRefPosOfElement = alignmentStart;   // exclusive
     uint32_t this_cigar, this_cigar_len;
     register uint32_t i;
 
@@ -263,7 +236,8 @@ static int get_read_index_for_reference_coordinate(int alignmentStart, int refCo
         lastRefPosOfElement += consumes_ref_bases(this_cigar) || this_cigar == BAM_CSOFT_CLIP ? this_cigar_len : 0;
 
         if (firstRefPosOfElement <= refCoord && refCoord < lastRefPosOfElement) {  // refCoord falls within this cigar element
-            int readPosAtRefCoord = firstReadPosOfElement + (consumes_read_bases(this_cigar) ? (refCoord - firstRefPosOfElement) : 0);
+            int readPosAtRefCoord =
+                firstReadPosOfElement + (consumes_read_bases(this_cigar) ? (int)(refCoord - firstRefPosOfElement) : 0);
             *out_cigar = this_cigar;
             return readPosAtRefCoord;
         }
@@ -271,16 +245,9 @@ static int get_read_index_for_reference_coordinate(int alignmentStart, int refCo
     return -1;
 }
 
-/**
- * Calculates the reference coordinate for the beginning of the read taking into account soft clips but not hard clips.
- *
- * Note: getUnclippedStart() adds soft and hard clips, this function only adds soft clips.
- *
- * @return the unclipped start of the read taking soft clips (but not hard clips) into account
- */
-int hc_apply_utils_get_soft_start(p_hc_apply_one_read read)
+hts_pos_t hc_apply_utils_get_soft_start(p_hc_apply_one_read read)
 {
-    int softStart = read->pos_start;
+    hts_pos_t softStart = read->pos_start;
 
     uint32_t* cigar = read->cigar;
     uint32_t this_cigar, this_cigar_len;
@@ -329,7 +296,7 @@ void hc_assemble_utils_adjust_overlapping_paired_qual(p_hc_apply_one_read first,
         return;
     }
     int offset = get_read_index_for_reference_coordinate(first_soft_start, secondRead->pos_start, firstRead, &out_cigar);
-    if (offset == -1 || out_cigar == BAM_CDEL || out_cigar == BAM_CHARD_CLIP || out_cigar == BAM_CSOFT_CLIP) {
+    if (offset == -1 || out_cigar == BAM_CREF_SKIP || out_cigar == BAM_CHARD_CLIP || out_cigar == BAM_CSOFT_CLIP) {
         return;
     }
     int first_end_base = get_read_index_for_reference_coordinate(first_soft_start, first_end, firstRead, &out_cigar);
@@ -402,7 +369,7 @@ int hc_assemble_utils_get_ref_length(uint32_t* cigar, uint32_t cigar_len)
  * @param chr_ref           染色体参考Base
  * @param chr_ref_length    染色体参考Base长度
  */
-void hc_apply_utils_init_region(p_hc_apply apply, p_hc_region_active_storage region, const uint8_t* chr_ref, uint32_t chr_ref_length)
+void hc_apply_utils_init_region(p_hc_apply apply, p_hc_region_active_storage region, const uint8_t* chr_ref, hts_pos_t chr_ref_length)
 {
     apply->region = region;
     apply->ref = chr_ref;

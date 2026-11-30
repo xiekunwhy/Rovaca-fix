@@ -12,7 +12,8 @@ void hc_assemble_utils_print_reads_after_finalize_region(p_hc_apply apply)
     p_hc_apply_one_read read;
     struct rb_node* node;
     printf("\n=================================================\n");
-    printf("Region after finalized:\t%d-%d\treads count: %d\n", apply->span_start, apply->span_end, apply->reads_count);
+    printf("Region after finalized:\t%" PRId64 "-%" PRId64 "\treads count: %d\n",
+           (int64_t)apply->span_start, (int64_t)apply->span_end, apply->reads_count);
 
     for (node = rb_first(&apply->read_sorted); node; node = rb_next(node)) {
         read = rb_entry(node, hc_apply_one_read, node);
@@ -41,7 +42,8 @@ void hc_assemble_utils_print_path(p_hc_apply apply)
     {
         kBestHaplotype = item->data;
 
-        printf("[%u-%u] k=%u len: %lu ", apply->span_start, apply->span_end, kBestHaplotype->is_reference ? 0 : kBestHaplotype->kmer_size,
+        printf("[%" PRId64 "-%" PRId64 "] k=%u len: %lu ", (int64_t)apply->span_start, (int64_t)apply->span_end,
+               kBestHaplotype->is_reference ? 0 : kBestHaplotype->kmer_size,
                kBestHaplotype->st->seq_len - strlen(HC_ASSEMBLE_SW_PAD_STRING) * 2);
         for (i = 0; i < kBestHaplotype->st->cigar_len; i++) {
             printf("%u%c", bam_cigar_oplen(kBestHaplotype->st->cigar[i]), cigar_string[bam_cigar_op(kBestHaplotype->st->cigar[i])]);

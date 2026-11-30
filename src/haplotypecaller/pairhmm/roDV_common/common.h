@@ -40,8 +40,10 @@ struct TestCase {
  * 将 DNA 碱基字符转换为整数索引
  */
 struct ConvertChar {
+private:
     static inline uint8_t k_conversion_table[256];
-    
+
+public:
     static inline void init() {
         for (int i = 0; i < 256; ++i) {
             k_conversion_table[i] = k_ambig_char;
@@ -57,7 +59,7 @@ struct ConvertChar {
         k_conversion_table[static_cast<uint8_t>('N')] = 4;
         k_conversion_table[static_cast<uint8_t>('n')] = 4;
     }
-    
+
     static inline uint8_t get(uint8_t input) {
         return k_conversion_table[input];
     }

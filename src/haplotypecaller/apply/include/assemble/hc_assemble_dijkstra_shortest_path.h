@@ -29,8 +29,12 @@ typedef struct hc_assemble_dijkstra_out_path_storage_t
     int start_shift;
     int end_shift;
 
-    uint32_t alignmentStartHapwrtRef;
-    hc_assemble_dijkstra_index_range genomeLocation;
+    int64_t alignmentStartHapwrtRef;
+    struct
+    {
+        int64_t from;
+        int64_t to;
+    } genomeLocation;
 
     hc_assemble_dijkstra_index_range refIndelRange;
     hc_assemble_dijkstra_index_range readIndelRange;

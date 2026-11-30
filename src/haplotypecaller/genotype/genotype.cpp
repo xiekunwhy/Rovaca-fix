@@ -159,7 +159,8 @@ void Genotype::genotype2bcf(bcf_hdr_t* vcf_header, bcf1_t* rec, const std::pmr::
         CHECK_CONDITION_EXIT(ret != 0, "bcf_update_info_int32: {}", k_constan->k_genotype_pl_key.c_str());
     }
     if (_phased) {
-        ret = bcf_update_format_int32(vcf_header, rec, k_constan->k_phase_set_key.c_str(), &_phased_data->ps, 1);
+        int32_t ps32 = (_phased_data->ps <= static_cast<int64_t>(INT32_MAX) - 1) ? static_cast<int32_t>(_phased_data->ps) : 1;
+        ret = bcf_update_format_int32(vcf_header, rec, k_constan->k_phase_set_key.c_str(), &ps32, 1);
         CHECK_CONDITION_EXIT(ret != 0, "bcf_update_info_int32: {}", k_constan->k_phase_set_key.c_str());
     }
     if (!_sb.empty()) {

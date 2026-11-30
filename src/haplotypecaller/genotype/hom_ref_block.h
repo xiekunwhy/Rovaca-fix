@@ -52,6 +52,7 @@ public:
 
     void add(int64_t pos, int64_t end, pGenotype g);
     bcf1_t* to_variant(bcf_hdr_t* vcf_herder, bam_hdr_t* bam_herder, int32_t sample_id, bool floor_blocks, bcf1_t* b);
+    void format_to(bam_hdr_t* bam_herder, bool floor_blocks, kstring_t* s) const;
 
     /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 private:

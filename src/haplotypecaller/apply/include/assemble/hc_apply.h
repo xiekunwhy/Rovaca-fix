@@ -38,12 +38,12 @@ typedef struct hc_apply_t
     p_hc_region_active_storage region;  // active span
     const uint8_t* ref;                 // padded with 500
     const uint8_t* ref_haplotype;       // within padding
-    uint32_t span_start;                // padded span(100)
-    uint32_t span_end;
-    uint32_t ref_start;
-    uint32_t ref_end;
+    hts_pos_t span_start;                // padded span(100)
+    hts_pos_t span_end;
+    hts_pos_t ref_start;
+    hts_pos_t ref_end;
 
-    uint32_t ref_chr_len;
+    hts_pos_t ref_chr_len;
     uint32_t ref_len;
     uint32_t ref_hap_len;
     p_assemble_graph read_thread_graph;  // reference path.
