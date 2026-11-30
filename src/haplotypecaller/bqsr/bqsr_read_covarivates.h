@@ -3,6 +3,7 @@
 
 #include <htslib/sam.h>
 
+#include <array>
 #include <functional>
 #include <map>
 #include <string>
@@ -11,33 +12,31 @@
 #include "apply_bqsr_utils.h"
 struct ReadCovariates
 {
-    // int*** keys;
-    // int keys[EVENT_TYPE_MAX][BQSR_MAX_QUAL_LENGTH][COVARIATE_TABLE_COUNT];
-    int keys[BQSR_MAX_QUAL_LENGTH][COVARIATE_TABLE_COUNT];
+    std::vector<std::array<int, COVARIATE_TABLE_COUNT>> keys;
     int current_covariate_index = 0;
-    bool negative_strand;
-    uint32_t read_len;
-    bam1_t* read;
-    uint32_t read_len_after_clip;
-    uint8_t* read_base_quality;
-    uint8_t* read_insert_quality;
-    uint8_t* read_deletion_quality;
-    uint8_t* stranded_clipped_bases;
+    bool negative_strand = false;
+    uint32_t read_len = 0;
+    bam1_t* read = nullptr;
+    int32_t read_len_after_clip = -1;
+    uint8_t* read_base_quality = nullptr;
+    uint8_t* read_insert_quality = nullptr;
+    uint8_t* read_deletion_quality = nullptr;
+    uint8_t* stranded_clipped_bases = nullptr;
     std::vector<int> mismatch_keys;
-    void record_rg_covariate_value();
+    void record_rg_covariate_value(int rg_key = 0);
     void record_qual_score_covariate_value();
     void record_context_covariate_value();
-    void record_cycle_covariate_value();
+    void record_cycle_covariate_value(int max_cycle = BQSR_MAXIMUM_CYCLE_VALUE);
     void record_all_covariate_values();
     void add_covariate(int mismatch, int insertion, int deletion, int read_offset);
     void process_covariates(const std::function<int(uint32_t)>& covariate_func, int index, bool need_clipping = false);
-    ReadCovariates(bam1_t* read)
+    ReadCovariates(bam1_t* r)
+        : read(r)
     {
-        read_insert_quality = nullptr;
-        read_deletion_quality = nullptr;
-        read_len = read->core.l_qseq;
-        stranded_clipped_bases = new uint8_t[read_len];
-        mismatch_keys.resize(read_len);
+        read_len = r ? static_cast<uint32_t>(std::max<int32_t>(0, r->core.l_qseq)) : 0;
+        keys.assign(read_len, {0, 0, -1, -1});
+        stranded_clipped_bases = read_len > 0 ? new uint8_t[read_len] : nullptr;
+        mismatch_keys.assign(read_len, -1);
     }
     ~ReadCovariates() { delete[] stranded_clipped_bases; }
 };

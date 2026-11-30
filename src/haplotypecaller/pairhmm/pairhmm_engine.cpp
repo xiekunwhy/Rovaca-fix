@@ -33,6 +33,11 @@ void init_pairhmm_ptr(bool use_old)
     }
     pairhmm::common::ConvertChar::init();
     pairhmm::common::init_native();
+    pairhmm::common::Context<float> init_float_ctx;
+    pairhmm::common::Context<double> init_double_ctx;
+    (void)init_float_ctx;
+    (void)init_double_ctx;
+    (void)use_old;
     // 使用 roDV 优化版本（使用调度器优化）
     call_pairhmm = call_roDV_pairhmm_scheduled;
 }

@@ -20,7 +20,7 @@ public:
     explicit VariantAnnotatorEngine(bool use_raw);
     ~VariantAnnotatorEngine();
 
-    pVariant annotate_context(pRefFragment ref, pVariant vc, pRALikelihoods likelihoods, int32_t db_offset, std::vector<bcf1_t*>* db_data,
+    pVariant annotate_context(pRefFragment ref, pVariant vc, pRALikelihoods likelihoods, int32_t& db_offset, std::vector<bcf1_t*>* db_data,
                               pMemoryPool pool);
 
     /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */

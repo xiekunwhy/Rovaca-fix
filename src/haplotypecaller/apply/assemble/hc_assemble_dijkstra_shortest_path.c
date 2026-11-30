@@ -65,6 +65,11 @@ void hc_assemble_dijkstra_find_best_haplotypes(p_assemble_vertex source, p_assem
 
         // 过多的call
         if (__glibc_unlikely(vertex_to_extend->call + 1 >= HC_ASSEMBLE_SEQ_PATH_FINDER_MAX_NUMBER_OF_HAPLOTYPES)) {
+            CDL_FOREACH_SAFE(path_to_extend->edges_in_order, item, tmp1, tmp2)
+            {
+                CDL_DELETE(path_to_extend->edges_in_order, item);
+                mem_pool_fast_free(graph->path_node_buffer, item);
+            }
             mem_pool_fast_free(graph->path_pool, path_to_extend);
             goto next_loop;
         }
@@ -142,6 +147,9 @@ static void hc_assemble_dijkstra_reset_ref(p_assemble_dijkstra_path graph, p_hc_
             hc_shared_list_insert(graph->result, search_item);
             all_size += 1;
         }
+        else {
+            mem_pool_fast_free(graph->path_pool, search_item);
+        }
     }
     hc_shared_list_reset(head);
     graph->all_result_size += all_size;
@@ -153,6 +161,17 @@ static void hc_assemble_dijkstra_add_result(p_assemble_dijkstra_one_path_node ad
     p_hc_shared_lib_list_item item, tmp1, tmp2;
     p_assemble_edge edge;
     p_assemble_vertex vertex;
+    const size_t pad_len = strlen(HC_ASSEMBLE_SW_PAD_STRING);
+
+    if (__glibc_unlikely(pad_len * 2 + graph->start_vertex->data_len >= ASSEMBLE_GRAPH_MAX_SEQ_LEN)) {
+        CDL_FOREACH_SAFE(add->edges_in_order, item, tmp1, tmp2)
+        {
+            CDL_DELETE(add->edges_in_order, item);
+            mem_pool_fast_free(graph->path_node_buffer, item);
+        }
+        mem_pool_fast_free(graph->path_pool, add);
+        return;
+    }
 
     add->st = ring_mempool_auto_enlarge_malloc(graph->path_out_st_pool);
     memset(add->st, 0, HC_ASSEMBLE_SW_ST_CLEAN_LEN);
@@ -165,11 +184,14 @@ static void hc_assemble_dijkstra_add_result(p_assemble_dijkstra_one_path_node ad
         edge = item->data;
         vertex = edge->link.to.vertex;
 
-        if (__glibc_unlikely(!vertex)) {
-            return;
-        }
-        if (__glibc_unlikely(add->st->seq_len + vertex->data_len + strlen(HC_ASSEMBLE_SW_PAD_STRING) >= ASSEMBLE_GRAPH_MAX_SEQ_LEN)) {
-            add->st->seq_len = ASSEMBLE_GRAPH_MAX_SEQ_LEN;
+        if (__glibc_unlikely(!vertex || add->st->seq_len + vertex->data_len + pad_len >= ASSEMBLE_GRAPH_MAX_SEQ_LEN)) {
+            p_hc_shared_lib_list_item rem, rtmp1, rtmp2;
+            CDL_FOREACH_SAFE(add->edges_in_order, rem, rtmp1, rtmp2)
+            {
+                CDL_DELETE(add->edges_in_order, rem);
+                mem_pool_fast_free(graph->path_node_buffer, rem);
+            }
+            mem_pool_fast_free(graph->path_pool, add);
             return;
         }
 
@@ -220,6 +242,9 @@ static void hc_assemble_dijkstra_init_insert_node(p_assemble_vertex initial_vert
     }
 
     // ref
+    if (__glibc_unlikely(strlen(HC_ASSEMBLE_SW_PAD_STRING) * 2 + apply->read_thread_graph->origin_ref_len >= ASSEMBLE_GRAPH_MAX_SEQ_LEN)) {
+        return;
+    }
     node = mem_pool_fast_alloc(graph->path_pool);
     memset(node, 0, sizeof(assemble_dijkstra_one_path_node));
     node->is_reference = 1;
@@ -316,14 +341,19 @@ static int hc_assemble_dijkstra_compare_edge_path(p_hc_shared_lib_list_item firs
     if (first) {
         edge = first->data;
         vertex = edge->link.from.vertex;
-        memcpy(first_seq, vertex->data, vertex->data_len);
-        first_seq_len += vertex->data_len;
+        uint32_t copy_len = vertex->data_len < ASSEMBLE_GRAPH_MAX_SEQ_LEN ? vertex->data_len : ASSEMBLE_GRAPH_MAX_SEQ_LEN;
+        memcpy(first_seq, vertex->data, copy_len);
+        first_seq_len += copy_len;
         CDL_FOREACH(first, nodes)
         {
             edge = nodes->data;
             vertex = edge->link.to.vertex;
-            memcpy(first_seq + first_seq_len, vertex->data, vertex->data_len);
-            first_seq_len += vertex->data_len;
+            if (first_seq_len >= ASSEMBLE_GRAPH_MAX_SEQ_LEN) break;
+            copy_len = (first_seq_len + vertex->data_len <= ASSEMBLE_GRAPH_MAX_SEQ_LEN)
+                           ? vertex->data_len
+                           : (ASSEMBLE_GRAPH_MAX_SEQ_LEN - first_seq_len);
+            memcpy(first_seq + first_seq_len, vertex->data, copy_len);
+            first_seq_len += copy_len;
         }
     }
 
@@ -331,14 +361,19 @@ static int hc_assemble_dijkstra_compare_edge_path(p_hc_shared_lib_list_item firs
     if (second) {
         edge = second->data;
         vertex = edge->link.from.vertex;
-        memcpy(second_seq, vertex->data, vertex->data_len);
-        second_seq_len += vertex->data_len;
+        uint32_t copy_len = vertex->data_len < ASSEMBLE_GRAPH_MAX_SEQ_LEN ? vertex->data_len : ASSEMBLE_GRAPH_MAX_SEQ_LEN;
+        memcpy(second_seq, vertex->data, copy_len);
+        second_seq_len += copy_len;
         CDL_FOREACH(second, nodes)
         {
             edge = nodes->data;
             vertex = edge->link.to.vertex;
-            memcpy(second_seq + second_seq_len, vertex->data, vertex->data_len);
-            second_seq_len += vertex->data_len;
+            if (second_seq_len >= ASSEMBLE_GRAPH_MAX_SEQ_LEN) break;
+            copy_len = (second_seq_len + vertex->data_len <= ASSEMBLE_GRAPH_MAX_SEQ_LEN)
+                           ? vertex->data_len
+                           : (ASSEMBLE_GRAPH_MAX_SEQ_LEN - second_seq_len);
+            memcpy(second_seq + second_seq_len, vertex->data, copy_len);
+            second_seq_len += copy_len;
         }
     }
     for (min_len = assemble_min(first_seq_len, second_seq_len), i = 0; i < min_len; i++) {

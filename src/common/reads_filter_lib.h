@@ -22,7 +22,7 @@ public:
  * @param cigar
  * @return int
  */
-static int cigar_consumes_reference(uint32_t cigar) { return bam_cigar_type(cigar) & 0x2; }
+static inline int cigar_consumes_reference(uint32_t op) { return bam_cigar_type(op) & 0x2; }
 
 /**
  * @brief 过滤非法首尾，是否有RG，碱基与质量匹配否，染色体信息与header冲突否。
@@ -49,17 +49,22 @@ inline bool ReadFilterLib::is_good_cigar(bam1_t* read)
 {
     uint32_t* cigar = bam_get_cigar(read);
     int n_cigar = read->core.n_cigar;
+    if (n_cigar <= 0) {
+        return false;
+    }
     bool ref_consumes = false;
     bool prev_indel = false;
-    bool is_indel = false;
-    bool valid_deletion = is_first_last_cigar_deletion(read);
-    if (!valid_deletion) {
+    if (!is_first_last_cigar_deletion(read)) {
         return false;
     }
     for (int i = 0; i < n_cigar; i++) {
-        int op = bam_cigar_op(cigar[i]);
-        // consective insertion.
-        is_indel = ((op & (BAM_CINS | BAM_CDEL)) > 0);
+        uint32_t op = bam_cigar_op(cigar[i]);
+        uint32_t oplen = bam_cigar_oplen(cigar[i]);
+        if (oplen == 0) {
+            return false;
+        }
+        // consecutive indel operators (I/D).
+        bool is_indel = (op == BAM_CINS || op == BAM_CDEL);
         if (is_indel && prev_indel) {
             return false;
         }
@@ -67,7 +72,7 @@ inline bool ReadFilterLib::is_good_cigar(bam1_t* read)
         if (op == BAM_CREF_SKIP) {
             return false;
         }
-        // consumes reference && oplen > 0, pass when at least one op meet.
+        // consumes reference && oplen > 0, pass when at least one op meets.
         if (cigar_consumes_reference(op)) {
             ref_consumes = true;
         }
@@ -101,7 +106,9 @@ inline bool ReadFilterLib::valid_alignment_end(bam1_t* read) { return (bam_endpo
  */
 inline bool ReadFilterLib::alignment_agree_with_hdr(bam1_t* read, bam_hdr_t* header)
 {
-    return (read->core.tid >= 0) && (read->core.tid < header->n_targets) && (read->core.pos <= *(header->target_len + read->core.tid));
+    if (header == nullptr) return true;
+    return (read->core.tid >= 0) && (read->core.tid < header->n_targets) &&
+           (read->core.pos <= sam_hdr_tid2len(header, read->core.tid));
 }
 
 /**
@@ -156,10 +163,24 @@ inline bool ReadFilterLib::is_first_last_cigar_deletion(bam1_t* read)
 {
     uint32_t* cigar = bam_get_cigar(read);
     int n_cigar = read->core.n_cigar;
-    uint32_t* p1 = cigar;
-    uint32_t* p2 = cigar + n_cigar - 1;
-    p1 += ((bam_cigar_op(*p1) & (BAM_CSOFT_CLIP | BAM_CHARD_CLIP)) > 0);
-    p2 -= ((bam_cigar_op(*p2) & (BAM_CSOFT_CLIP | BAM_CHARD_CLIP)) > 0);
-    return !((bam_cigar_op(*p1) | bam_cigar_op(*p2)) & BAM_CDEL);
+    if (n_cigar <= 0) {
+        return false;
+    }
+    int i1 = 0;
+    while (i1 < n_cigar) {
+        uint32_t op = bam_cigar_op(cigar[i1]);
+        if (op != BAM_CSOFT_CLIP && op != BAM_CHARD_CLIP) break;
+        ++i1;
+    }
+    int i2 = n_cigar - 1;
+    while (i2 >= i1) {
+        uint32_t op = bam_cigar_op(cigar[i2]);
+        if (op != BAM_CSOFT_CLIP && op != BAM_CHARD_CLIP) break;
+        --i2;
+    }
+    if (i1 > i2) {
+        return true;
+    }
+    return bam_cigar_op(cigar[i1]) != BAM_CDEL && bam_cigar_op(cigar[i2]) != BAM_CDEL;
 }
 #endif  // READS_FILTER_LIB_H

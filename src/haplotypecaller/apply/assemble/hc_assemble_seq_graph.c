@@ -46,11 +46,13 @@ void hc_assemble_seq_graph_to_sequence_graph(p_assemble_graph graph)
         hc_shared_list_insert(list_temp, vertex);
     }
 
+    assemble_graph_hash_reset(graph->vertics_hash);
+    assemble_graph_to_seq_graph(graph);
+
     CDL_FOREACH(list_temp->nodes, list_el)
     {
         vertex = list_el->data;
 
-        assemble_graph_hash_remove_item(graph->vertics_hash, vertex->data, vertex->data_len, vertex);
         assemble_graph_hash_insert(graph->vertics_hash, &vertex, sizeof(void*), vertex);
         if (vertex->in_degree == 0) {
             continue;
@@ -59,7 +61,6 @@ void hc_assemble_seq_graph_to_sequence_graph(p_assemble_graph graph)
         vertex->data_len = 1;
     }
 
-    assemble_graph_to_seq_graph(graph);
     hc_shared_list_reset(list_temp);
 }
 

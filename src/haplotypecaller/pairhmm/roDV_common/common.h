@@ -40,18 +40,26 @@ struct TestCase {
  * 将 DNA 碱基字符转换为整数索引
  */
 struct ConvertChar {
-    static inline uint8_t k_conversion_table[20];  // 'T' - 'A' + 1 = 20
+    static inline uint8_t k_conversion_table[256];
     
     static inline void init() {
-        k_conversion_table['A' - 'A'] = 0;
-        k_conversion_table['C' - 'A'] = 1;
-        k_conversion_table['T' - 'A'] = 2;
-        k_conversion_table['G' - 'A'] = 3;
-        k_conversion_table['N' - 'A'] = 4;
+        for (int i = 0; i < 256; ++i) {
+            k_conversion_table[i] = k_ambig_char;
+        }
+        k_conversion_table[static_cast<uint8_t>('A')] = 0;
+        k_conversion_table[static_cast<uint8_t>('a')] = 0;
+        k_conversion_table[static_cast<uint8_t>('C')] = 1;
+        k_conversion_table[static_cast<uint8_t>('c')] = 1;
+        k_conversion_table[static_cast<uint8_t>('T')] = 2;
+        k_conversion_table[static_cast<uint8_t>('t')] = 2;
+        k_conversion_table[static_cast<uint8_t>('G')] = 3;
+        k_conversion_table[static_cast<uint8_t>('g')] = 3;
+        k_conversion_table[static_cast<uint8_t>('N')] = 4;
+        k_conversion_table[static_cast<uint8_t>('n')] = 4;
     }
     
     static inline uint8_t get(uint8_t input) {
-        return k_conversion_table[input - 'A'];
+        return k_conversion_table[input];
     }
 };
 

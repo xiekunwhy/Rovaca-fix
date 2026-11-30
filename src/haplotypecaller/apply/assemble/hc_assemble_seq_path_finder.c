@@ -78,6 +78,7 @@ void hc_assemble_seq_finder_find_best_paths(p_hc_apply apply)
         }
         if (!kBestHaplotype->st) {
             CDL_DELETE(all_st->result->nodes, item);
+            mem_pool_fast_free(all_st->path_pool, kBestHaplotype);
             continue;
         }
 
@@ -86,6 +87,7 @@ void hc_assemble_seq_finder_find_best_paths(p_hc_apply apply)
         // N cigar elements means that a bubble was too divergent from the reference so skip over this path
         if (!kBestHaplotype->st->cigar_len || hc_assemble_seq_finder_is_cigar_failure(kBestHaplotype->st, all_st)) {
             CDL_DELETE(all_st->result->nodes, item);
+            mem_pool_fast_free(all_st->path_pool, kBestHaplotype);
             continue;
         }
 

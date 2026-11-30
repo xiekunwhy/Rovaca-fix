@@ -399,7 +399,7 @@ void hc_assemble_utils_clip_read(p_hc_apply_one_read read, uint32_t clip_start, 
  */
 int hc_assemble_utils_read_is_unmapped(p_hc_apply_one_read read)
 {
-    return UNMAPPED(&read->read) || read->read.core.tid > HC_R_NAME_MAX || read->read.core.tid < 0;
+    return UNMAPPED(&read->read) || read->read.core.tid < 0;
 }
 
 /**

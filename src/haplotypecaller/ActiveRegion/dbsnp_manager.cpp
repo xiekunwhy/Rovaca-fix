@@ -60,6 +60,7 @@ void DbsnpManager::run()
             std::shared_ptr<std::vector<bcf1_t *>> data{new std::vector<bcf1_t *>{std::move(result)}, [&](const std::vector<bcf1_t *> *d) {
                                                             std::for_each(d->begin(), d->end(),
                                                                           [&](bcf1_t *b) { vcf_loader_.recover_bcf(b); });
+                                                            delete d;
                                                         }};
 
             std::unique_lock<std::mutex> lock{mutex_};
@@ -113,7 +114,8 @@ std::shared_ptr<std::vector<bcf1_t *>> DbsnpManager::get(const std::vector<Regio
     for (size_t i = 0; i < result.size(); i++) {
         if (result[i].region->active) {
             bi->start[j] = result[i].region->start_index;
-            bi->end[j] = result[i].region->end_index;
+            // region->end_index is 0-based inclusive here; tbx_itr_queryi expects 0-based half-open [beg, end).
+            bi->end[j] = result[i].region->end_index + 1;
             j++;
         }
     }
@@ -126,7 +128,8 @@ std::shared_ptr<std::vector<bcf1_t *>> DbsnpManager::get(const std::vector<Regio
 
     // 创建shared_ptr包装结果
     std::shared_ptr<std::vector<bcf1_t *>> data{new std::vector<bcf1_t *>{std::move(vcf_result)}, [&](const std::vector<bcf1_t *> *d) {
-                                                    std::for_each(d->begin(), d->end(), [&](bcf1_t *b) { bcf_destroy(b); });
+                                                    std::for_each(d->begin(), d->end(), [&](bcf1_t *b) { vcf_loader_.recover_bcf(b); });
+                                                    delete d;
                                                 }};
 
     // 返回包含所有激活区间dbsnp数据的向量（每个激活区间对应一个相同的dbsnp数据）

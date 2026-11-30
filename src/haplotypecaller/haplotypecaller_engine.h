@@ -48,6 +48,7 @@ public:
     ~HaplotypeCallerEngine();
     void call_region();
     void assemble_debug_stream(const char *assemble_output_path);
+    void finish_assemble_debug_stream() { assemble_results_->push({nullptr, INT_MAX}); }
 
 private:
     AssembleResult *run_local_assemble(p_hc_apply assembler, const RegionResult &result, std::shared_ptr<RegionSource> source,

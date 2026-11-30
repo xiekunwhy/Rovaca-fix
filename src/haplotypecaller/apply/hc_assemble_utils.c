@@ -329,7 +329,7 @@ void hc_assemble_utils_adjust_overlapping_paired_qual(p_hc_apply_one_read first,
         return;
     }
     int offset = get_read_index_for_reference_coordinate(first_soft_start, secondRead->pos_start, firstRead, &out_cigar);
-    if (offset == -1 || (out_cigar & (BAM_CHARD_CLIP | BAM_CSOFT_CLIP))) {
+    if (offset == -1 || out_cigar == BAM_CDEL || out_cigar == BAM_CHARD_CLIP || out_cigar == BAM_CSOFT_CLIP) {
         return;
     }
     int first_end_base = get_read_index_for_reference_coordinate(first_soft_start, first_end, firstRead, &out_cigar);
@@ -337,7 +337,13 @@ void hc_assemble_utils_adjust_overlapping_paired_qual(p_hc_apply_one_read first,
 
     int first_read_stop = offset;
     int second_offset = get_read_index_for_reference_coordinate(second_soft_start, secondRead->pos_start, secondRead, &out_cigar);
+    if (first_end_base < first_read_stop || second_offset < 0 || second_end_base < second_offset) {
+        return;
+    }
     int overlappling_count = assemble_min(first_end_base - first_read_stop, second_end_base - second_offset) + 1;
+    int max_rem_1 = (int)firstRead->read_len - first_read_stop;
+    int max_rem_2 = (int)secondRead->read_len - second_offset;
+    overlappling_count = assemble_min(overlappling_count, assemble_min(max_rem_1, max_rem_2));
 
     uint8_t* firstReadBases = firstRead->seq;
     uint8_t* firstReadQuals = firstRead->qual;

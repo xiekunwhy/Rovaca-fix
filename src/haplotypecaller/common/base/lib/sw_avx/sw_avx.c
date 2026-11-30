@@ -382,7 +382,7 @@ static inline int sw_avx_is_avx512_supported(void)
     // step 1 - must ensure OS supports extended processor state management
     sw_avx_cpuid_count(1, 0, a, b, c, d);
     if ((c & osxsave_mask) != osxsave_mask) {
-        return 1;
+        return 0;
     }
 
     // step 2 - must ensure OS supports ZMM registers (and YMM, and XMM)

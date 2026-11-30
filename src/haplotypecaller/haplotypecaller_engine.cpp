@@ -163,8 +163,20 @@ void HaplotypeCallerEngine::call_region()
 
                 // todo: 下个版本优化空read的区间直接出结果
                 if (emit_reference_confidence && result.padding_reads.empty()) {
-                    uint8_t ref_byte = source->ref_.get()[original->get_start() - 1];
-                    pVariant vc = emptyVariant(original, ref_byte, gargs->sample_ploidy, &target_mem);
+                    if (debug_assemble_) {
+                        assemble_results_->push({nullptr, result.region_id});
+                    }
+                    int64_t next_pos = block_combiner->next_variant_pos();
+                    if (next_pos > original->get_stop()) {
+                        CLEAR_ERSOURCE();
+                        continue;
+                    }
+                    pSimpleInterval eff_original =
+                        (next_pos > original->get_start())
+                            ? SimpleInterval::create(original->get_tid(), next_pos, original->get_stop(), &target_mem)
+                            : original;
+                    uint8_t ref_byte = source->ref_.get()[eff_original->get_start() - 1];
+                    pVariant vc = emptyVariant(eff_original, ref_byte, gargs->sample_ploidy, &target_mem);
                     block_combiner->submit(vc, bcf_cache);
                     CLEAR_ERSOURCE();
                     continue;
@@ -300,6 +312,7 @@ void HaplotypeCallerEngine::call_region()
             task->tid = source->tid_;
             result_queue_->push(task);
 
+            genotype_engine->clear_upstream_deletions_loc();
             genotype_engine_pool_->push(genotype_engine);
             hc_apply_reset(assembler);
             assembler_pool_->push(assembler);
@@ -325,7 +338,6 @@ AssembleResult *HaplotypeCallerEngine::run_local_assemble(p_hc_apply assembler, 
         AssembleEngine::local_assemble(assembler, region, ref, source->ref_len_, region_reads, target_mem, &reads_mem);
     if (debug_assemble_) {
         assemble_results_->push({untrimed_result ? new AssembleResult(*untrimed_result) : nullptr, result.region_id});
-        if (__glibc_unlikely(source->finish_)) assemble_results_->push({nullptr, INT_MAX});
     }
     return untrimed_result;
 }
@@ -336,7 +348,7 @@ p_hc_region_active_storage HaplotypeCallerEngine::get_assemble_region(p_hc_regio
     region->end_index += 1;
     region->activeSpan = {region->start_index, region->end_index};
     region->paddedSpan = {std::max(int64_t(region->start_index - k_region_padding), int64_t(1)),
-                          std::min(int64_t(region->end_index + k_region_padding), int64_t(hdr_->target_len[region->tid]))};
+                          std::min(int64_t(region->end_index + k_region_padding), int64_t(sam_hdr_tid2len(hdr_, region->tid)))};
     return region;
 }
 
@@ -348,9 +360,9 @@ void HaplotypeCallerEngine::assemble_debug_stream(const char *assemble_output_pa
     int region_count = 0;
     while (true) {
         AssembleDebugOutput assemble_debug_outputs = assemble_results_->pop();
-        if (assemble_debug_outputs.id == INT_MAX) {
-            break;
-        };
+        if (assemble_debug_outputs.id != INT_MAX) {
+            assemble_wait_hash.insert({assemble_debug_outputs.id, assemble_debug_outputs.result});
+        }
         while (true) {
             HashItr itr = assemble_wait_hash.find(region_count);
             if (itr != assemble_wait_hash.end()) {
@@ -393,14 +405,20 @@ void HaplotypeCallerEngine::assemble_debug_stream(const char *assemble_output_pa
                 break;
             }
         }
-        assemble_wait_hash.insert({assemble_debug_outputs.id, assemble_debug_outputs.result});
+        if (assemble_debug_outputs.id == INT_MAX) {
+            for (auto &kv : assemble_wait_hash) {
+                delete kv.second;
+            }
+            assemble_wait_hash.clear();
+            break;
+        }
     }
     assemble_debug_streamer.close();
 }
 
 pSimpleInterval HaplotypeCallerEngine::get_original_region(p_hc_region_active_storage region, pMemoryPool pool)
 {
-    int64_t stop = std::min(region->end_index + 1, int64_t(hdr_->target_len[region->tid]));
+    int64_t stop = std::min(region->end_index + 1, int64_t(sam_hdr_tid2len(hdr_, region->tid)));
     return SimpleInterval::create(region->tid, region->start_index + 1, stop, pool);
 }
 
@@ -408,7 +426,7 @@ pSimpleInterval HaplotypeCallerEngine::get_original_padded_region(pSimpleInterva
 {
     int32_t tid = original->get_tid();
     int64_t start = std::max(original->get_start() - k_region_padding, int64_t(1));
-    int64_t stop = std::min(original->get_stop() + k_region_padding, int64_t(hdr_->target_len[original->get_tid()]));
+    int64_t stop = std::min(original->get_stop() + k_region_padding, int64_t(sam_hdr_tid2len(hdr_, original->get_tid())));
     return SimpleInterval::create(tid, start, stop, pool);
 }
 
@@ -416,18 +434,22 @@ pSimpleInterval HaplotypeCallerEngine::get_ref_padded_region(pSimpleInterval ori
 {
     int32_t tid = original_padded->get_tid();
     int64_t start = std::max(original_padded->get_start() - k_reference_padding, int64_t(1));
-    int64_t stop = std::min(original_padded->get_stop() + k_reference_padding, int64_t(hdr_->target_len[original_padded->get_tid()]));
+    int64_t stop = std::min(original_padded->get_stop() + k_reference_padding, int64_t(sam_hdr_tid2len(hdr_, original_padded->get_tid())));
     return SimpleInterval::create(tid, start, stop, pool);
 }
 
 Int32ToReadVectorMap HaplotypeCallerEngine::filter_non_passing_reads(ReadHashSet &reads, pMemoryPool pool)
 {
     ReadVector filtered_reads{pool};
-    for (pReadRecord r : reads) {
+    for (auto it = reads.begin(); it != reads.end();) {
+        pReadRecord r = *it;
         if (r->unclipped_read_length() < k_read_length_filter_threshold || r->mapping_quality() < hc_args_->mappingQualityThreshold ||
             !r->mate_on_same_contig_or_no_mapped_mate_read()) {
             filtered_reads.push_back(r);
-            reads.erase(r);
+            it = reads.erase(it);
+        }
+        else {
+            ++it;
         }
     }
 

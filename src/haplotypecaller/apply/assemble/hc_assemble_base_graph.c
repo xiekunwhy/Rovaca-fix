@@ -130,10 +130,12 @@ static p_hc_shared_lib_list_head hc_assemble_base_graph_find_path_upwards_to_low
     p_assemble_graph_hash_node hash_node;
 
     visited_nodes->new_node_memcpy = hc_assemble_utils_hash_pt_new_node_memcpy;
+    if (run_vetex) {
+        assemble_graph_hash_insert_with_key(visited_nodes, &run_vetex, sizeof(void*), run_vetex, run_vetex->key);
+    }
 
     while (run_vetex && run_vetex->in_degree && !(run_vetex->in_degree != 1 || run_vetex->out_degree >= 2)) {
         p_assemble_edge edge = run_vetex->from_edges;
-        uint32_t key = run_vetex->key;
 
         // if it has too low a weight, don't use it (or previous vertexes) for the path
         if (edge->weight < HC_ASSEMBLE_GRAPH_CHAIN_PRUNE_FACTOR) {
@@ -143,12 +145,17 @@ static p_hc_shared_lib_list_head hc_assemble_base_graph_find_path_upwards_to_low
             hc_shared_list_insert_prev(path, run_vetex);
         }
         run_vetex = edge->link.from.vertex;
+        if (!run_vetex) {
+            break;
+        }
+        uint32_t key = run_vetex->key;
 
         // Check that we aren't stuck in a loop
         hash_node = assemble_graph_hash_search_pt_with_key(visited_nodes, run_vetex, key);
         if (__glibc_unlikely(hash_node && hash_node->value == run_vetex)) {
             hc_shared_list_reset(path);
             assemble_graph_hash_reset(visited_nodes);
+            visited_nodes->new_node_memcpy = hc_assemble_utils_hash_new_node_memcpy;
             return NULL;
         }
         else {
@@ -443,9 +450,11 @@ static int hc_assemble_base_graph_find_path_downwards_to_highest_common_descenda
     p_assemble_graph_hash_node hash_node;
 
     visited_nodes->new_node_memcpy = hc_assemble_utils_hash_pt_new_node_memcpy;
+    if (run_vetex) {
+        assemble_graph_hash_insert_with_key(visited_nodes, &run_vetex, sizeof(void*), run_vetex, run_vetex->key);
+    }
 
     while (run_vetex && run_vetex->out_degree && !(hc_assemble_base_graph_is_reference_node(run_vetex) || run_vetex->out_degree != 1)) {
-        uint32_t key = run_vetex->key;
         p_assemble_edge edge = run_vetex->out_edges;
 
         // if it has too low a weight, don't use it (or previous vertexes) for the path
@@ -457,12 +466,17 @@ static int hc_assemble_base_graph_find_path_downwards_to_highest_common_descenda
         }
 
         run_vetex = edge->link.to.vertex;
+        if (!run_vetex) {
+            break;
+        }
+        uint32_t key = run_vetex->key;
 
         // Check that we aren't stuck in a loop
         hash_node = assemble_graph_hash_search_pt_with_key(visited_nodes, run_vetex, key);
         if (__glibc_unlikely(hash_node && hash_node->value == run_vetex)) {
             hc_shared_list_reset(path);
             assemble_graph_hash_reset(visited_nodes);
+            visited_nodes->new_node_memcpy = hc_assemble_utils_hash_new_node_memcpy;
             return 0;
         }
         else {

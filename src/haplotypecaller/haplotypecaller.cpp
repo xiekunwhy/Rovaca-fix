@@ -36,10 +36,11 @@ HaplotypeCaller::~HaplotypeCaller() {}
 
 void HaplotypeCaller::clear_and_exit()
 {
-    // TODO: Close output files when signal received.
     RovacaLogger::error("exiting");
-    writer_->close_file();
-    _exit(-1);
+    if (writer_) {
+        writer_->close_file();
+    }
+    _exit(EXIT_FAILURE);
 }
 
 void HaplotypeCaller::do_work()
@@ -62,16 +63,9 @@ void HaplotypeCaller::do_work()
     if (apply_transformer_) {
         bqsr_mem = new RingMemPool<bam1_t>();
         bqsr_mem->init(BAM_DATA_CAPACITY, 1024 * 1024 * 5);
-        apply_bqsr_ = new BQSRReadTransformer(read_group_id_, rovaca_args_->recal_table(), bqsr_mem);
+        apply_bqsr_ = new BQSRReadTransformer(read_group_id_, rovaca_args_->recal_table(), bqsr_mem, rg_id_to_pu_);
         RovacaLogger::info("Apply BQSR transformer");
     }
-
-    DbsnpManager db_manager{};
-    // if (has_db) {
-    //     db_manager.initialization(rovaca_args_->dbsnp_path(), bed_loader_.get(), &fasta_manager_inst.get_contig(), stream_pool_.get(),
-    //                               rovaca_args_->dbsnp_prefetch_size());
-    //     RovacaLogger::info("Apply DBSNP");
-    // }
 
     BlockingQueue<std::shared_ptr<ActiveBaseResource>> *base_resource = new BlockingQueue<std::shared_ptr<ActiveBaseResource>>(n_resource);
     BlockingQueue<BaseSource> *base_source = new BlockingQueue<BaseSource>(n_resource);
@@ -118,7 +112,7 @@ void HaplotypeCaller::do_work()
     std::thread fasta_process(&ReferenceManager::run, &fasta_manager_inst);
     ActiveMainThreadDispatchTasks main_dispatch_process(streamer, bed_loader_.get(), &fasta_manager_inst, &fasta_manager_inst.get_contig(),
                                                         &block_resource, &run_pool, base_resource, base_source, m_bam_resource,
-                                                        apply_bqsr_, rovaca_args_->ploidy());
+                                                        apply_bqsr_, rovaca_args_->ploidy(), rovaca_args_->heterozygosity());
     ActiveMainThreadReduce main_reduce_process(&fasta_manager_inst, &fasta_manager_inst.get_contig(), bed_loader_.get(), region_source,
                                                base_resource, &block_resource, base_source, region_queue, force, nullptr);
     std::thread thread_dispatch(&ActiveMainThreadDispatchTasks::run, &main_dispatch_process);
@@ -128,10 +122,13 @@ void HaplotypeCaller::do_work()
     int32_t compression_level = rovaca_args_->compression_level();
     writer_ = std::make_unique<Writer>(index, compression_level, genotype_args, merged_header_, stream_pool_.get(), result_queue);
     writer_->start();
-    k_outfile = writer_->vcf_file_ptr();  // TODO: writer 初始化放框架层
     hc_engine =
         std::make_unique<HaplotypeCallerEngine>(hc_args.get(), region_source, region_queue, result_queue, &run_pool, &fasta_manager_inst,
                                                 merged_header_, writer_.get(), samplelist_, debug_assemble_stream_);
+    if (debug_assemble_stream_) {
+        assemble_output_thread_ =
+            std::make_unique<std::thread>(&HaplotypeCallerEngine::assemble_debug_stream, hc_engine.get(), rovaca_args_->assemble_output_path());
+    }
 
     std::thread thread_consumer(&HaplotypeCallerEngine::call_region, hc_engine.get());
 
@@ -155,11 +152,11 @@ void HaplotypeCaller::do_work()
     fasta_process.join();
     resource_thread.join();
     run_pool.join();
-    writer_->stop();
-
-    if (has_db) {
-        db_manager.terminalization();
+    if (debug_assemble_stream_ && assemble_output_thread_) {
+        hc_engine->finish_assemble_debug_stream();
+        assemble_output_thread_->join();
     }
+    writer_->stop();
 
     delete base_resource;
     delete base_source;
@@ -202,6 +199,7 @@ void HaplotypeCaller::init_args()
     hc_args->referenceConfidenceMode = s_str2erc.at(rovaca_args_->erc_model());
     hc_args->pairhmm_arguments_.base_quality_score_threshold = rovaca_args_->base_quality_score_threshold();
     hc_args->pairhmm_arguments_.pcr_option = hc_args->pcrIndelModel;
+    hc_args->mappingQualityThreshold = rovaca_args_->minimum_mapping_quality();
 
     debug_assemble_stream_ = rovaca_args_->assemble_output_path() != nullptr;
 
@@ -213,6 +211,7 @@ void HaplotypeCaller::init_args()
     genotype_args->init_reference_confidence_mode(hc_args->referenceConfidenceMode);
     genotype_args->writetmp = rovaca_args_->writetmp();
     genotype_args->sample_ploidy = rovaca_args_->ploidy();
+    genotype_args->mapping_quality_threshold = rovaca_args_->minimum_mapping_quality();
     genotype_args->snp_heterozygosity = rovaca_args_->heterozygosity();
     genotype_args->indel_heterozygosity = rovaca_args_->indel_heterozygosity();
     genotype_args->sample_name = samplelist_.empty() ? rovaca_args_->sample_name() : samplelist_.front();

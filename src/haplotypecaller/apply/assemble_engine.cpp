@@ -153,8 +153,10 @@ p_hc_apply_one_read AssembleEngine::create_one_assemble_read(bam1_t* one_read, p
     }
 
     p_hc_apply_one_read run_read = nullptr;
-    uint32_t want_size = ((sizeof(hc_apply_one_read) + one_read->core.l_qseq + 7) & (~7U)) + k_assemble_cigar_string_mem +
-                         sizeof(uint32_t) * k_assemble_cigar_cache_mem * 2;
+    uint32_t cigar_cap = std::max<uint32_t>(k_assemble_cigar_cache_mem, static_cast<uint32_t>(one_read->core.n_cigar) * 2U + 16U);
+    uint32_t cigar_str_cap = std::max<uint32_t>(k_assemble_cigar_string_mem, cigar_cap * 12U);
+    uint32_t want_size = ((sizeof(hc_apply_one_read) + one_read->core.l_qseq + 7) & (~7U)) + cigar_str_cap +
+                         sizeof(uint32_t) * cigar_cap * 2;
     want_size = (want_size + 7) & (~7U);
     uint32_t this_read_used = 0;
     uint8_t* this_read_mem = reads_mem->buffer_ + reads_mem->used_;
@@ -166,19 +168,19 @@ p_hc_apply_one_read AssembleEngine::create_one_assemble_read(bam1_t* one_read, p
         this_read_used += one_read->core.l_qseq;
         this_read_used = (this_read_used + 7) & (~7U);
         run_read->cigar_cache = (uint32_t*)(this_read_mem + this_read_used);
-        this_read_used += (k_assemble_cigar_cache_mem * sizeof(uint32_t));
+        this_read_used += (cigar_cap * sizeof(uint32_t));
         run_read->cigar_cache_back = (uint32_t*)(this_read_mem + this_read_used);
-        this_read_used += (k_assemble_cigar_cache_mem * sizeof(uint32_t));
+        this_read_used += (cigar_cap * sizeof(uint32_t));
         run_read->cigar_str = (char*)(this_read_mem + this_read_used);
-        this_read_used += k_assemble_cigar_string_mem;
+        this_read_used += cigar_str_cap;
     }
     else {
         run_read = (p_hc_apply_one_read)calloc(1, sizeof(hc_apply_one_read));
         run_read->mempolicy = 0;
-        run_read->cigar_str = (char*)malloc(sizeof(char) * k_assemble_cigar_string_mem);
-        run_read->cigar_cache = (uint32_t*)malloc(sizeof(uint32_t) * k_assemble_cigar_cache_mem);
-        run_read->cigar_cache_back = (uint32_t*)malloc(sizeof(uint32_t) * k_assemble_cigar_cache_mem);
-        run_read->seq = (uint8_t*)malloc(sizeof(uint8_t) * one_read->core.l_qseq);
+        run_read->cigar_str = (char*)malloc(sizeof(char) * cigar_str_cap);
+        run_read->cigar_cache = (uint32_t*)malloc(sizeof(uint32_t) * cigar_cap);
+        run_read->cigar_cache_back = (uint32_t*)malloc(sizeof(uint32_t) * cigar_cap);
+        run_read->seq = (uint8_t*)malloc(sizeof(uint8_t) * std::max<int32_t>(1, one_read->core.l_qseq));
     }
     run_read->seq_cache = run_read->seq;
     // initialize

@@ -23,6 +23,8 @@ static void assemble_graph_hash_new_node_memcpy(void* new_node, void* input_pt, 
 static p_assemble_edge assemble_graph_edge_create(p_assemble_graph graph, p_assemble_vertex from_vertex, p_assemble_vertex to_vertex,
                                                   double weight);
 static void assemble_graph_vertex_new_node_memcpy(void* new_node, void* vertex_pt, int hash_len, p_assemble_graph_hash_table hash_table);
+static void assemble_graph_seq_vertex_new_node_memcpy(void* new_node, void* vertex_pt, int hash_len,
+                                                      p_assemble_graph_hash_table hash_table);
 static inline void* assemble_graph_add_read_threading_vertex(p_assemble_graph graph, p_assemble_vertex vertex);
 static inline void* assemble_graph_add_seq_vertex(p_assemble_graph graph, p_assemble_vertex vertex);
 
@@ -48,6 +50,7 @@ void assemble_graph_to_normal_read_thread_graph(p_assemble_graph graph)
 {
     graph->graph_type = ASSEMBLE_GRAPH_TYPE_READ_THREADING_GRAPH;
     graph->vertics_hash->equal_func = assemble_graph_vertex_equal_func;
+    graph->vertics_hash->new_node_memcpy = assemble_graph_vertex_new_node_memcpy;
 }
 
 /**
@@ -59,6 +62,7 @@ void assemble_graph_to_working_read_thread_graph(p_assemble_graph graph)
 {
     graph->graph_type = ASSEMBLE_GRAPH_TYPE_READ_THREADING_GRAPH;
     graph->vertics_hash->equal_func = hc_assemble_utils_working_graph_vertex_equal_func;
+    graph->vertics_hash->new_node_memcpy = assemble_graph_vertex_new_node_memcpy;
 }
 
 /**
@@ -69,7 +73,8 @@ void assemble_graph_to_working_read_thread_graph(p_assemble_graph graph)
 void assemble_graph_to_seq_graph(p_assemble_graph graph)
 {
     graph->graph_type = ASSEMBLE_GRAPH_TYPE_SEQ_GRAPH;
-    graph->vertics_hash->equal_func = (void*)1;
+    graph->vertics_hash->equal_func = assemble_graph_hash_equal_func;
+    graph->vertics_hash->new_node_memcpy = assemble_graph_seq_vertex_new_node_memcpy;
 }
 
 /**
@@ -179,6 +184,23 @@ static void assemble_graph_vertex_new_node_memcpy(void* new_node, void* vertex_p
     insert_vertex->key = index;
 }
 
+static void assemble_graph_seq_vertex_new_node_memcpy(void* new_node, void* vertex_pt, int hash_len,
+                                                      p_assemble_graph_hash_table hash_table)
+{
+    (void)hash_table;
+    p_assemble_graph_hash_node insert_node = new_node;
+    p_assemble_vertex insert_vertex = vertex_pt;
+    void* key = insert_node->key;
+    uint32_t index = insert_node->index;
+
+    memset(insert_node, 0, sizeof(assemble_graph_hash_node));
+
+    insert_node->key = key;
+    insert_node->keylen = hash_len;
+    insert_node->value = insert_vertex;
+    insert_vertex->key = index;
+}
+
 /**
  * @brief 新建一个graph
  *
@@ -241,18 +263,12 @@ p_assemble_vertex assemble_graph_vertex_create(p_assemble_graph graph, void* dat
     if (__glibc_unlikely(!vertex)) {
         return NULL;
     }
+    memset(vertex, 0, sizeof(assemble_vertex));
 
     vertex->data = data;
     vertex->data_len = data_len;
     vertex->storage = storage;
     vertex->vertex_len = 1;
-    vertex->from_edges = NULL;
-    vertex->out_edges = NULL;
-    vertex->in_degree = 0;
-    vertex->out_degree = 0;
-    vertex->visited = 0;
-    vertex->call = 0;
-    vertex->is_dup = 0;
 
     return vertex;
 }

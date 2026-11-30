@@ -70,6 +70,7 @@ struct BaseSource
     std::shared_ptr<ActiveBaseResource> base_source;
     ActiveBase *base;
     bool finish;
+    int last_work_id{-1};
 };
 
 struct BamSource
@@ -105,7 +106,8 @@ public:
     ActiveMainThreadDispatchTasks(ReadStream *stream, BedLoader *loader, ReferenceManager *m_fasta_loader, contig_info_t *fasta_info,
                                   ActiveRegionBamBlockListSource *block_resource, boost::asio::thread_pool *thread_pool,
                                   BlockingQueue<std::shared_ptr<ActiveBaseResource>> *base_resource, BlockingQueue<BaseSource> *queue,
-                                  BlockingQueue<std::shared_ptr<BamSource>> *bam_queue, BQSRReadTransformer *apply_bqsr, int32_t sample_ploidy = 2)
+                                  BlockingQueue<std::shared_ptr<BamSource>> *bam_queue, BQSRReadTransformer *apply_bqsr,
+                                  int32_t sample_ploidy = 2, double snp_heterozygosity = 0.001)
         : m_stream(stream)
         , m_bed_loader(loader)
         , m_fasta_loader(m_fasta_loader)
@@ -117,6 +119,7 @@ public:
         , m_bam_resource(bam_queue)
         , m_apply_bqsr(apply_bqsr)
         , m_sample_ploidy(sample_ploidy)
+        , m_snp_heterozygosity(snp_heterozygosity)
     {
         // m_bam_resource = new BlockingQueue<std::shared_ptr<BamSource>>(32);
         // for (int i = 0; i < 32; i++) {
@@ -184,6 +187,7 @@ private:
     BlockingQueue<std::shared_ptr<BamSource>> *m_bam_resource;
     BQSRReadTransformer *m_apply_bqsr;
     int32_t m_sample_ploidy{2};
+    double m_snp_heterozygosity{0.001};
     // int iter_current_
     p_bed_intervals current_interval{nullptr};
     int interval_tid{-1};
@@ -250,6 +254,7 @@ private:
     RegionManager *region_manager;
     int last_tid{0};
     bool force_non_active_;
+    bool has_block_itertor_{false};
     std::list<BamBlockList>::iterator block_itertor;
     std::list<RegionReadRecord>::iterator bam_itertor;
 };

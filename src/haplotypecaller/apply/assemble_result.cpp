@@ -32,7 +32,8 @@ AssembleRegion::AssembleRegion(const AssembleRegion& one, pMemoryPool mem)
 {}
 
 AssembleResult::AssembleResult(pMemoryPool resource)
-    : resource_(resource)
+    : owned_pool_(nullptr)
+    , resource_(resource)
     , padded_ref_()
     , refHaplotype_()
     , padded_ref_loc_()
@@ -44,7 +45,8 @@ AssembleResult::AssembleResult(pMemoryPool resource)
 {}
 
 AssembleResult::AssembleResult(const AssembleResult& one)
-    : resource_(std::pmr::new_delete_resource())
+    : owned_pool_(std::make_unique<std::pmr::monotonic_buffer_resource>(std::pmr::new_delete_resource()))
+    , resource_(owned_pool_.get())
     , padded_ref_()
     , refHaplotype_()
     , padded_ref_loc_()
@@ -65,37 +67,37 @@ AssembleResult::AssembleResult(const AssembleResult& one)
     hapltypes_.reserve(hap_count);
     for (size_t i = 0; i < reads_count; ++i) {
         // Do deep copy.
-        p_hc_apply_one_read assemble_r = new (resource_->allocate(sizeof(hc_apply_one_read))) hc_apply_one_read;
+        const auto* src_r = reads[i]->assemble_read();
+        p_hc_apply_one_read assemble_r = new (resource_->allocate(sizeof(hc_apply_one_read))) hc_apply_one_read(*src_r);
 
-        assemble_r->pos_start = reads[i]->assemble_read()->pos_start;
-        assemble_r->pos_end = reads[i]->assemble_read()->pos_end;
-        assemble_r->cigar_len = reads[i]->assemble_read()->cigar_len;
-        assemble_r->read_len = reads[i]->assemble_read()->read_len;
-        assemble_r->ref_len = reads[i]->assemble_read()->ref_len;
-        assemble_r->insert_size = reads[i]->assemble_read()->insert_size;
+        size_t l_data = src_r->read.l_data > 0 ? static_cast<size_t>(src_r->read.l_data) : 0;
+        assemble_r->read_data = l_data > 0 ? static_cast<uint8_t*>(resource_->allocate(l_data)) : nullptr;
+        if (l_data > 0 && src_r->read_data) {
+            memcpy(assemble_r->read_data, src_r->read_data, l_data);
+        }
+        assemble_r->read.data = assemble_r->read_data;
 
-        assemble_r->read_data = new (resource_->allocate(sizeof(uint8_t) * reads[i]->assemble_read()->read.l_data)) uint8_t();
-        // assemble_r->cigar_str = new (resource_->allocate(sizeof(char) * strlen(reads[i]->assemble_read()->cigar_str))) char();
-        assemble_r->seq = new (resource_->allocate(sizeof(uint8_t) * assemble_r->read_len)) uint8_t();
-        assemble_r->qual = new (resource_->allocate(sizeof(uint8_t) * assemble_r->read_len)) uint8_t();
-        assemble_r->cigar = reads[i]->assemble_read()->cigar;
-        // new (resource_->allocate(sizeof(uint32_t))) uint32_t();
-        memcpy(assemble_r->seq, reads[i]->assemble_read()->seq, sizeof(uint8_t) * reads[i]->assemble_read()->read_len);
-        memcpy(assemble_r->qual, reads[i]->assemble_read()->qual, sizeof(uint8_t) * reads[i]->assemble_read()->read_len);
-        // memcpy(assemble_r->cigar, reads[i]->assemble_read()->cigar, sizeof(uint32_t));
-        // memcpy(assemble_r->cigar_str, reads[i]->assemble_read()->cigar_str, sizeof(char) * strlen(reads[i]->assemble_read()->cigar_str));
-        memcpy(assemble_r->read_data, reads[i]->assemble_read()->read_data, sizeof(uint8_t) * reads[i]->assemble_read()->read.l_data);
+        size_t rlen = src_r->read_len > 0 ? static_cast<size_t>(src_r->read_len) : 0;
+        assemble_r->seq = rlen > 0 ? static_cast<uint8_t*>(resource_->allocate(rlen)) : nullptr;
+        assemble_r->qual = rlen > 0 ? static_cast<uint8_t*>(resource_->allocate(rlen)) : nullptr;
+        if (rlen > 0 && src_r->seq) memcpy(assemble_r->seq, src_r->seq, rlen);
+        if (rlen > 0 && src_r->qual) memcpy(assemble_r->qual, src_r->qual, rlen);
+
+        size_t clen = src_r->cigar_len > 0 ? static_cast<size_t>(src_r->cigar_len) : 0;
+        assemble_r->cigar = clen > 0 ? static_cast<uint32_t*>(resource_->allocate(sizeof(uint32_t) * clen)) : nullptr;
+        if (clen > 0 && src_r->cigar) memcpy(assemble_r->cigar, src_r->cigar, sizeof(uint32_t) * clen);
+
         pReadRecord r = ReadRecord::create(resource_, reads[i]->header(), assemble_r);
         reads_.emplace_back(r);
     }
     for (size_t i = 0; i < hap_count; ++i) {
         pHaplotype h = Haplotype::create(resource_);
-        auto base = BaseUtils::bases_create((char*)(haplotypes[i]->get_bases()->data), resource_);
-        h->init_haplotype(base, haplotypes[i]->is_reference());
+        h->init_haplotype((const char*)(haplotypes[i]->get_bases()->data), haplotypes[i]->get_bases()->num,
+                          haplotypes[i]->is_reference(), resource_);
         hapltypes_.emplace_back(h);
     }
 }
-AssembleResult::~AssembleResult() { resource_->~memory_resource(); }
+AssembleResult::~AssembleResult() = default;
 AssembleResult* AssembleResult::create(pMemoryPool resource)
 {
     return new (resource->allocate(sizeof(AssembleResult))) AssembleResult{resource};
@@ -119,7 +121,7 @@ AssembleResult* AssembleResult::trim_to(pAssembleRegion trimmedAssemblyRegion, c
         throw std::runtime_error("refHaplotype is null");
     }
 
-    AssembleResult* result = nullptr;
+    AssembleResult* result = AssembleResult::create(resource);
     for (const auto& trimmedPair : originalByTrimmedHaplotypes) {
         pHaplotype trimmed = trimmedPair.first;
         pHaplotype original = trimmedPair.second;
@@ -151,8 +153,10 @@ HaplotypeHashMap AssembleResult::calculateOriginalByTrimmedHaplotypes(pSimpleInt
     // 按照长度以及字典序排序.
     if (trimmedHaplotypes.size() > 1) {
         std::sort(trimmedHaplotypes.begin(), trimmedHaplotypes.end(), [](const pHaplotype& hap_a, const pHaplotype& hap_b) {
-            return hap_a->get_bases()->num < hap_b->get_bases()->num ||
-                   strncmp((char*)hap_a->get_bases()->data, (char*)hap_b->get_bases()->data, hap_a->get_bases()->num) < 0;
+            if (hap_a->get_bases()->num != hap_b->get_bases()->num) {
+                return hap_a->get_bases()->num < hap_b->get_bases()->num;
+            }
+            return strncmp((char*)hap_a->get_bases()->data, (char*)hap_b->get_bases()->data, hap_a->get_bases()->num) < 0;
         });
     }
 

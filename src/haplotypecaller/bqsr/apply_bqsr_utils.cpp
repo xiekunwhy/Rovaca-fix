@@ -3,6 +3,7 @@
 #include <float.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iomanip>
 #include <iostream>
@@ -168,34 +169,32 @@ void clip_low_qual_ends_in_method_WRITE_NS(bam1_t* read, uint8_t* clipped_bases,
     }
 }
 
-// Initialize complement array
-uint8_t init_complement[256] = {0};
-void initialize_complement()
-{
-    init_complement['A'] = 'T';
-    init_complement['C'] = 'G';
-    init_complement['G'] = 'C';
-    init_complement['T'] = 'A';
-    init_complement['a'] = 'T';
-    init_complement['c'] = 'G';
-    init_complement['g'] = 'C';
-    init_complement['t'] = 'A';
-}
+static const std::array<uint8_t, 256> k_complement_table = []() {
+    std::array<uint8_t, 256> t{};
+    for (size_t i = 0; i < 256; ++i) t[i] = static_cast<uint8_t>(i);
+    t['A'] = 'T';
+    t['C'] = 'G';
+    t['G'] = 'C';
+    t['T'] = 'A';
+    t['a'] = 'T';
+    t['c'] = 'G';
+    t['g'] = 'C';
+    t['t'] = 'A';
+    return t;
+}();
 
 void reverse_bam_seq(bam1_t* read, uint8_t* clipped_bases)
 {
-    uint8_t* seq = bam_get_seq(read);
     int32_t read_len = read->core.l_qseq;
-
-    static bool is_initialized = false;
-    if (!is_initialized) {
-        initialize_complement();
-        is_initialized = true;
-    }
-
-    for (int i = 0; i < read_len; i++) {
-        uint8_t base = seq_nt16_str[bam_seqi(seq, read_len - 1 - i)];
-        clipped_bases[i] = init_complement[base] ? init_complement[base] : base;  // Use complement if available, else use base
+    int32_t left = 0;
+    int32_t right = read_len - 1;
+    while (left <= right) {
+        uint8_t b_left = k_complement_table[clipped_bases[left]];
+        uint8_t b_right = k_complement_table[clipped_bases[right]];
+        clipped_bases[left] = b_right;
+        clipped_bases[right] = b_left;
+        ++left;
+        --right;
     }
 }
 

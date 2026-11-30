@@ -162,8 +162,9 @@ private:
 
     Int32ToReadVectorMap overlapping_filtered_reads(const Int32ToReadVectorMap& filtered_read, pSimpleInterval loc);
 
-    static pVariant remove_alt_alleles_if_too_many_genotypes(int32_t ploidy, const AlleleToHaplotypeVectorMap& allele_mapper,
-                                                             pVariant merged_vc);
+    static pVariant remove_alt_alleles_if_too_many_genotypes(int32_t max_alt_alleles_to_keep,
+                                                             const AlleleToHaplotypeVectorMap& allele_mapper, pVariant merged_vc,
+                                                             pMemoryPool pool);
 
     void init_engine();
 };

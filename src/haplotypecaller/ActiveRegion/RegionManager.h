@@ -194,6 +194,7 @@ private:
     int source_id{0};
     uint32_t max_used_region{0};
     bool force_non_active_;
+    bool has_block_itertor_{false};
     std::list<BamBlockList>::iterator block_itertor;
     std::list<RegionReadRecord>::iterator bam_itertor;
 

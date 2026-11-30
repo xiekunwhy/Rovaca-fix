@@ -270,7 +270,7 @@ int32_t find_tandem_repeat_units(pBases bases, uint32_t offset1)
         }
         max_bw = find_number_of_repetitions(bases, offset - str + 1, str, bases, 0, offset + 1, false);
         if (max_bw > 1) {
-            best_bw_repeat_unit.first = offset - str - 1;
+            best_bw_repeat_unit.first = offset - str + 1;
             best_bw_repeat_unit.second = str;
             break;
         }
@@ -295,14 +295,20 @@ int32_t find_tandem_repeat_units(pBases bases, uint32_t offset1)
                 break;
             }
         }
-        if (best_FW_repeat_unit == best_bw_repeat_unit) {
+        const bool same_unit =
+            best_FW_repeat_unit.second == best_bw_repeat_unit.second &&
+            std::memcmp(bases->data + best_FW_repeat_unit.first, bases->data + best_bw_repeat_unit.first,
+                        static_cast<size_t>(best_FW_repeat_unit.second)) == 0;
+        if (same_unit) {
             max_rl = max_bw + max_fw;
             best_repeat_unit = best_FW_repeat_unit;
         }
         else {
             max_bw = find_number_of_repetitions(bases, best_FW_repeat_unit.first, best_FW_repeat_unit.second, bases, 0, offset + 1, false);
-            max_rl = max_bw + max_fw;
-            best_repeat_unit = best_FW_repeat_unit;
+            if (max_bw + max_fw > max_rl) {
+                max_rl = max_bw + max_fw;
+                best_repeat_unit = best_FW_repeat_unit;
+            }
         }
     }
 
@@ -335,7 +341,7 @@ int32_t find_tandem_repeat_units_rolling_impl(const RollingHashView& hash_view, 
         }
         max_bw = repeat_counter(offset - str + 1, str, 0, offset + 1, false);
         if (max_bw > 1) {
-            best_bw_repeat_unit.first = offset - str - 1;
+            best_bw_repeat_unit.first = offset - str + 1;
             best_bw_repeat_unit.second = str;
             break;
         }
@@ -360,14 +366,20 @@ int32_t find_tandem_repeat_units_rolling_impl(const RollingHashView& hash_view, 
                 break;
             }
         }
-        if (best_FW_repeat_unit == best_bw_repeat_unit) {
+        const bool same_unit =
+            best_FW_repeat_unit.second == best_bw_repeat_unit.second &&
+            std::memcmp(bases->data + best_FW_repeat_unit.first, bases->data + best_bw_repeat_unit.first,
+                        static_cast<size_t>(best_FW_repeat_unit.second)) == 0;
+        if (same_unit) {
             max_rl = max_bw + max_fw;
             best_repeat_unit = best_FW_repeat_unit;
         }
         else {
             max_bw = repeat_counter(best_FW_repeat_unit.first, best_FW_repeat_unit.second, 0, offset + 1, false);
-            max_rl = max_bw + max_fw;
-            best_repeat_unit = best_FW_repeat_unit;
+            if (max_bw + max_fw > max_rl) {
+                max_rl = max_bw + max_fw;
+                best_repeat_unit = best_FW_repeat_unit;
+            }
         }
     }
 
@@ -499,6 +511,9 @@ std::vector<size_t> collect_poorly_modelled_indices(ReadVector& reads, DoubleVec
 void transpose_likelihood_matrix(const DoubleVector2D& source, DoubleVector2D& target)
 {
     size_t raw = source.size(), col = target.size();
+    for (size_t j{0}; j < col; ++j) {
+        target[j].resize(raw);
+    }
     for (size_t i{0}; i < raw; ++i) {
         const DoubleVector& source_i = source[i];
         for (size_t j{0}; j < col; ++j) {
@@ -603,10 +618,9 @@ DoubleVector2D call_roDV_pairhmm_scheduled(const HaplotypeVector& hs, ReadVector
         );
 
         if (!success) {
-            // 如果失败，返回空结果
+            // 如果失败，返回在 guard 外分配的 NAN 结果矩阵，避免 guard 析构导致悬空内存
             RovacaLogger::error("schedule_pairhmm_with_allocator failed");
-            DoubleVector2D empty_result(hs.size(), DoubleVector(rs.size(), NAN, pool), pool);
-            return empty_result;
+            return result;
         }
         normalize_likelihoods(read_major);
         remove_indices = collect_poorly_modelled_indices(rs, read_major);

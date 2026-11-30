@@ -58,16 +58,27 @@ bool ActiveRegionEngine::append(std::shared_ptr<ActiveBase> base)
     }
 
     if (record.current_work_id > record.last_work_id && record.last_work_id != -1) {
-        record.extension_pos = m_ring_buffer.get_end();
-        pop_active_region();
-        if (!m_bed_loader)
-            pop_non_active_value(m_fasta_info->idict[m_ring_buffer.get_tid()] - 1);
-        else
-            pop_non_active_value_target(m_fasta_info->idict[m_ring_buffer.get_tid()] - 1);
-        m_is_finish = true;
+        finalize_on_eof();
     }
 
     return true;
+}
+
+void ActiveRegionEngine::finalize_on_eof()
+{
+    if (m_is_finish) return;
+    if (m_fasta_info->key.empty()) {
+        m_is_finish = true;
+        return;
+    }
+    record.extension_pos = m_ring_buffer.get_end();
+    pop_active_region();
+    change_target(m_ring_buffer.get_tid());
+    if (!m_bed_loader)
+        pop_non_active_value(m_fasta_info->idict[m_ring_buffer.get_tid()] - 1);
+    else
+        pop_non_active_value_target(m_fasta_info->idict[m_ring_buffer.get_tid()] - 1);
+    m_is_finish = true;
 }
 
 #include <iomanip>
@@ -81,7 +92,7 @@ void ActiveRegionEngine::incorporate_status()
     // 3、再调用pop_active_region,更新AcitveRegionRingBuffer。再跳到第一步
     // 4、完成扩展；
     std::shared_ptr<ActiveBase> base = m_active_bases[record.current_work_id];
-    int max_chrom_lengh = m_fasta_info->idict[base->get_tid()];
+    hts_pos_t max_chrom_lengh = static_cast<hts_pos_t>(m_fasta_info->idict[base->get_tid()]);
     hts_pos_t actual_start = base->get_acutal_start();
     bool need_refresh = true;
     for (int offset = 0; offset < base->get_actual_size(); offset++) {

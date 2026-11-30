@@ -24,11 +24,10 @@ static std::string k_standard_covariate_list = "ReadGroupCovariate,QualityScoreC
 static std::map<std::string, bool> k_binary_table = {{"true", true}, {"false", false}};
 static const uint32_t n_bqsr_resource = 5;
 
-#ifdef __COUNT_INDEL__
-static std::map<std::string, EventType> k_event_table = {{"M", BQSR_MATCH}, {"I", BQSR_INSERT}, {"D", BQSR_DELETION}};
-#else
-static std::map<std::string, EventType> k_event_table = {{"M", BQSR_MATCH}};
-#endif
+static inline bool is_valid_bqsr_event(const std::string& event)
+{
+    return event == "M" || event == "I" || event == "D";
+}
 
 void BQSRReadTransformer::initialize_argument_table(const BQSRReport& report)
 {
@@ -94,9 +93,16 @@ void BQSRReadTransformer::initialize_quantization_table(const BQSRReport& report
 void BQSRReadTransformer::initialize_standard_covariate_list()
 {
     covariates_ = std::make_unique<StandardCovariates>();
+    if (read_groups_.empty()) {
+        read_groups_.push_back("default");
+    }
     for (size_t i = 0; i < read_groups_.size(); ++i) {
-        covariates_->rg_covariate_.rg_table_.insert({read_groups_[i], i});
-        covariates_->rg_covariate_.rg_reverse_table_.insert({i, read_groups_[i]});
+        covariates_->rg_covariate_.rg_table_[read_groups_[i]] = static_cast<int32_t>(i);
+        auto pu_it = rg_id_to_pu_.find(read_groups_[i]);
+        if (pu_it != rg_id_to_pu_.end() && !pu_it->second.empty()) {
+            covariates_->rg_covariate_.rg_table_[pu_it->second] = static_cast<int32_t>(i);
+        }
+        covariates_->rg_covariate_.rg_reverse_table_.insert({static_cast<int32_t>(i), read_groups_[i]});
     }
 
     auto& context_covs = covariates_->context_covariates_;
@@ -138,8 +144,9 @@ void BQSRReadTransformer::initialize_recalibration_tables(const std::map<std::st
 }
 
 BQSRReadTransformer::BQSRReadTransformer(const std::vector<std::string>& read_groups, const std::string& recal_table_file,
-                                         RingMemPool<bam1_t>* mem)
+                                         RingMemPool<bam1_t>* mem, const std::unordered_map<std::string, std::string>& rg_id_to_pu)
     : read_groups_(read_groups)
+    , rg_id_to_pu_(rg_id_to_pu)
     , mem_(mem)
 {
     preserve_q_less_than = PRESERVE_QSCORES_LESS_THAN;
@@ -169,6 +176,9 @@ BQSRReadTransformer::~BQSRReadTransformer()
 
 void BQSRReadTransformer::apply(bam1_t* read)
 {
+    if (!read || read->core.l_qseq <= 0 || read_groups_.empty()) {
+        return;
+    }
     ReadCovariates target_covariate{read};
     compute_covariates(read, &target_covariate);
 
@@ -177,7 +187,7 @@ void BQSRReadTransformer::apply(bam1_t* read)
 
     const RecalDatum& empirical_qual_RG = recalibration_tables_->get_read_group_table().get_value(rg_key, BQSR_MATCH);
     uint8_t* quals = target_covariate.read_base_quality;
-    int32_t read_len = target_covariate.read_len;
+    int32_t read_len = static_cast<int32_t>(target_covariate.read_len);
     double epsilon = global_qual_score_prior > 0.0 ? global_qual_score_prior : empirical_qual_RG.estimated_qual;
 
     const RecalDatumArray& quality_score_table = recalibration_tables_->get_quality_score_table();
@@ -188,18 +198,19 @@ void BQSRReadTransformer::apply(bam1_t* read)
     for (int offset = 0; offset < read_len; offset++) {
         if (quals[offset] < preserve_q_less_than) continue;
         const auto& key = full_read_key_set[offset];
+        const int qual_key = std::clamp(key[1], 0, BQSR_MAX_PHRED_SCORE);
 
-        const RecalDatum& empirical_qual_QS = quality_score_table.get_value(key[0], key[1], BQSR_MATCH);
-        const RecalDatum& empirical_qual_context = context_table.get_value(key[0], key[1], key[2], BQSR_MATCH);
-        const RecalDatum& empirical_qual_cycle = cycle_table.get_value(key[0], key[1], key[3], BQSR_MATCH);
+        const RecalDatum& empirical_qual_QS = quality_score_table.get_value(key[0], qual_key, BQSR_MATCH);
+        const RecalDatum* empirical_qual_context =
+            (key[2] >= 0 && key[2] < context_table.dims[2]) ? &context_table.get_value(key[0], qual_key, key[2], BQSR_MATCH) : nullptr;
+        const RecalDatum* empirical_qual_cycle =
+            (key[3] >= 0 && key[3] < cycle_table.dims[2]) ? &cycle_table.get_value(key[0], qual_key, key[3], BQSR_MATCH) : nullptr;
         double recaled_qual = hierarchical_bayesian_quality_estimate(epsilon, empirical_qual_RG, empirical_qual_QS, empirical_qual_context,
                                                                      empirical_qual_cycle);
         // recalibrated quality is bound between 1 and MAX_QUAL.
         uint8_t bound_qual = BOUND_QUAL(FAST_ROUND(recaled_qual), RECALDATUM_MAX_RECALIBRATED_Q_SCORE);
         uint8_t recaled_qual_score = quantized_quals[bound_qual];
         quals[offset] = recaled_qual_score;
-        // static_quantized_mapping Not supported currently.
-        // quals[offset] = static_quantized_mapping[recaled_qual_score];
     }
 }
 
@@ -218,27 +229,45 @@ void BQSRReadTransformer::compute_covariates(bam1_t* read, ReadCovariates* targe
     auto& read_len_after_clip = target_covariate->read_len_after_clip;
     auto& stranded_clipped_bases = target_covariate->stranded_clipped_bases;
 
+    int rg_key = 0;
+    uint8_t* rg_aux = bam_aux_get(read, "RG");
+    if (rg_aux != nullptr) {
+        const char* rg_str = bam_aux2Z(rg_aux);
+        if (rg_str != nullptr) {
+            auto it = covariates_->rg_covariate_.rg_table_.find(rg_str);
+            if (it != covariates_->rg_covariate_.rg_table_.end()) {
+                rg_key = it->second;
+            }
+        }
+    }
+
     read_len_after_clip = get_stranded_clipped_bases(read, stranded_clipped_bases, low_qual_tail);
-    context_with(target_covariate->mismatch_keys, read->core.l_qseq, stranded_clipped_bases, mismatches_context_size, mismatches_key_mask);
-    target_covariate->record_rg_covariate_value();
+    if (read_len_after_clip > 0) {
+        context_with(target_covariate->mismatch_keys, read->core.l_qseq, stranded_clipped_bases, mismatches_context_size,
+                     mismatches_key_mask);
+    }
+    target_covariate->record_rg_covariate_value(rg_key);
     target_covariate->record_qual_score_covariate_value();
     target_covariate->record_context_covariate_value();
-    target_covariate->record_cycle_covariate_value();
-    return;
+    target_covariate->record_cycle_covariate_value(covariates_->cycle_covariates_.MAXIMUM_CYCLE_VALUE);
 }
 
 double BQSRReadTransformer::hierarchical_bayesian_quality_estimate(double epsilon, const RecalDatum& empirical_qual_RG,
                                                                    const RecalDatum& empirical_qual_QS,
-                                                                   const RecalDatum& empirical_qual_context,
-                                                                   const RecalDatum& empirical_qual_cycle)
+                                                                   const RecalDatum* empirical_qual_context,
+                                                                   const RecalDatum* empirical_qual_cycle)
 {
     double delta_Q = __glibc_likely(empirical_qual_RG.valid) ? empirical_qual_RG.get_empirical_qual(epsilon) - epsilon : 0.0;
     epsilon += delta_Q;
     double delta_Q_reported = __glibc_likely(empirical_qual_QS.valid) ? empirical_qual_QS.get_empirical_qual(epsilon) - (epsilon) : 0.0;
     double delta_Q_covs = 0.0;
     double cond_prior = delta_Q_reported + epsilon;
-    if (__glibc_likely(empirical_qual_context.valid)) delta_Q_covs += empirical_qual_context.get_empirical_qual(cond_prior) - cond_prior;
-    if (__glibc_likely(empirical_qual_cycle.valid)) delta_Q_covs += empirical_qual_cycle.get_empirical_qual(cond_prior) - cond_prior;
+    if (empirical_qual_context != nullptr && __glibc_likely(empirical_qual_context->valid)) {
+        delta_Q_covs += empirical_qual_context->get_empirical_qual(cond_prior) - cond_prior;
+    }
+    if (empirical_qual_cycle != nullptr && __glibc_likely(empirical_qual_cycle->valid)) {
+        delta_Q_covs += empirical_qual_cycle->get_empirical_qual(cond_prior) - cond_prior;
+    }
     return cond_prior + delta_Q_covs;
 }
 
@@ -254,22 +283,38 @@ static void parse_by_cols(const std::string& line, int ncols, std::vector<std::s
 void BQSRReadTransformer::load_report(const std::string& recal_table_file)
 {
     std::ifstream recal_table_loader(recal_table_file, std::ios::in);
+    if (!recal_table_loader.is_open()) {
+        RovacaLogger::error("failed to open BQSR recalibration table: {}", recal_table_file);
+        exit(EXIT_FAILURE);
+    }
     std::map<std::string, BQSRReport> all_tables;
     std::string line;
-    int ntables;
-    char table_name_tmp[128], table_des_tmp[1280];
-    std::getline(recal_table_loader, line);  // header
-    sscanf(line.c_str(), "%*[^:]:%*[^:]:%d", &ntables);
+    int ntables = 0;
+    if (!std::getline(recal_table_loader, line) || sscanf(line.c_str(), "%*[^:]:%*[^:]:%d", &ntables) != 1 || ntables <= 0) {
+        RovacaLogger::error("invalid BQSR recalibration table header in {}", recal_table_file);
+        exit(EXIT_FAILURE);
+    }
     for (int i = 0; i < ntables; ++i) {
-        int ncols, nrows;
+        int ncols = 0, nrows = 0;
         std::getline(recal_table_loader, line);
-        sscanf(line.c_str(), "%*[^:]:%*[^:]:%d:%d", &ncols, &nrows);  // table info
+        if (sscanf(line.c_str(), "%*[^:]:%*[^:]:%d:%d", &ncols, &nrows) != 2 || ncols <= 0 || nrows < 0) {
+            RovacaLogger::error("invalid BQSR table dimensions in {}", recal_table_file);
+            exit(EXIT_FAILURE);
+        }
         BQSRReport table(ncols, nrows);
 
-        std::getline(recal_table_loader, line);  // table name and describes.
-        sscanf(line.c_str(), "%*[^:]:%*[^:]:%[^:]:%[^:]", table_name_tmp, table_des_tmp);
-        table.table_name_ = std::string(table_name_tmp);
-        table.table_description_ = std::string(table_des_tmp);
+        std::getline(recal_table_loader, line);  // #:GATKTable:TableName:Description
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        size_t p1 = line.find(':');
+        size_t p2 = (p1 == std::string::npos) ? std::string::npos : line.find(':', p1 + 1);
+        size_t p3 = (p2 == std::string::npos) ? std::string::npos : line.find(':', p2 + 1);
+        if (p2 != std::string::npos && p3 != std::string::npos) {
+            table.table_name_ = line.substr(p2 + 1, p3 - (p2 + 1));
+            table.table_description_ = line.substr(p3 + 1);
+        }
+        else if (p2 != std::string::npos) {
+            table.table_name_ = line.substr(p2 + 1);
+        }
         std::getline(recal_table_loader, line);
         parse_by_cols(line, ncols, table.col_names_);
         for (int idx = 0; idx < ncols; ++idx) table.col_names_to_index_.insert({table.col_names_[idx], idx});
@@ -284,17 +329,22 @@ void BQSRReadTransformer::load_report(const std::string& recal_table_file)
     }
 
     recal_table_loader.close();
-    // Initilize must be in order.
-    initialize_argument_table(all_tables.at(RecalUtils::ARGUMENT_REPORT_TABLE_TITLE));
-    initialize_quantization_table(all_tables.at(RecalUtils::QUANTIZED_REPORT_TABLE_TITLE));
-    initialize_standard_covariate_list();  // all_tables.at(RecalUtils::QUALITY_SCORE_REPORT_TABLE_TITLE)
-    initialize_recalibration_tables(all_tables);
-    return;
+    // Initialize must be in order.
+    try {
+        initialize_argument_table(all_tables.at(RecalUtils::ARGUMENT_REPORT_TABLE_TITLE));
+        initialize_quantization_table(all_tables.at(RecalUtils::QUANTIZED_REPORT_TABLE_TITLE));
+        initialize_standard_covariate_list();
+        initialize_recalibration_tables(all_tables);
+    } catch (const std::exception& e) {
+        RovacaLogger::error("failed to parse BQSR recalibration table {}: {}", recal_table_file, e.what());
+        exit(EXIT_FAILURE);
+    }
 }
 
 void BQSRReadTransformer::parse_read_group_table(RecalDatumArray& array, const BQSRReport& table)
 {
-    int dim1, dim2;
+    int dim1;
+    size_t matched_rows = 0;
     const int& rg_col = table.col_names_to_index_.at(RecalUtils::READGROUP_COLUMN_NAME);
     const int& event_col = table.col_names_to_index_.at(RecalUtils::EVENT_TYPE_COLUMN_NAME);
     const int& observations_col = table.col_names_to_index_.at(RecalUtils::NUMBER_OBSERVATIONS_COLUMN_NAME);
@@ -303,19 +353,41 @@ void BQSRReadTransformer::parse_read_group_table(RecalDatumArray& array, const B
     for (int i = 0; i < table.nrows_; ++i) {
         const std::string& rg = table.underlying_data_[i][rg_col];
         const std::string& event = table.underlying_data_[i][event_col];
-        dim1 = covariates_->rg_covariate_.rg_table_.at(rg);
-        dim2 = k_event_table.at(event);
+        if (!is_valid_bqsr_event(event)) {
+            throw std::invalid_argument("Unknown BQSR event type: " + event);
+        }
+        if (event != "M") {
+            continue;
+        }
+        auto rg_it = covariates_->rg_covariate_.rg_table_.find(rg);
+        if (rg_it == covariates_->rg_covariate_.rg_table_.end()) {
+            // Single-RG fallback if BAM has only 1 RG and recal table has 1 RG (e.g. PU mismatch when BAM stripped PU)
+            if (read_groups_.size() == 1 && table.nrows_ <= 3) {
+                covariates_->rg_covariate_.rg_table_[rg] = 0;
+                dim1 = 0;
+            }
+            else {
+                continue;
+            }
+        }
+        else {
+            dim1 = rg_it->second;
+        }
 
         long observation = stol(table.underlying_data_[i][observations_col]);
         double error = stod(table.underlying_data_[i][error_col]);
         double estimated_qual = stod(table.underlying_data_[i][estimated_qual_col]);
         RecalDatum datum{observation, error, estimated_qual};
-        array.put_value(datum, {dim1, dim2});
+        array.put_value(datum, {dim1, BQSR_MATCH});
+        ++matched_rows;
+    }
+    if (matched_rows == 0 && table.nrows_ > 0) {
+        RovacaLogger::warn("no matching ReadGroup found between BAM header and BQSR recalibration table");
     }
 }
 void BQSRReadTransformer::parse_quality_score_table(RecalDatumArray& array, const BQSRReport& table)
 {
-    int dim1, dim2, dim3;
+    int dim1, dim2;
     const int& rg_col = table.col_names_to_index_.at(RecalUtils::READGROUP_COLUMN_NAME);
     const int& qual_col = table.col_names_to_index_.at(RecalUtils::QUALITY_SCORE_COLUMN_NAME);
     const int& event_col = table.col_names_to_index_.at(RecalUtils::EVENT_TYPE_COLUMN_NAME);
@@ -326,20 +398,32 @@ void BQSRReadTransformer::parse_quality_score_table(RecalDatumArray& array, cons
         const std::string& rg = table.underlying_data_[i][rg_col];
         const std::string& qual = table.underlying_data_[i][qual_col];
         const std::string& event = table.underlying_data_[i][event_col];
-        dim1 = covariates_->rg_covariate_.rg_table_.at(rg);
-        dim2 = covariates_->quality_score_covariate_.key_from_value(qual);  // TODO: May instead by stoi.
-        dim3 = k_event_table.at(event);
+        if (!is_valid_bqsr_event(event)) {
+            throw std::invalid_argument("Unknown BQSR event type: " + event);
+        }
+        if (event != "M") {
+            continue;
+        }
+        auto rg_it = covariates_->rg_covariate_.rg_table_.find(rg);
+        if (rg_it == covariates_->rg_covariate_.rg_table_.end()) {
+            continue;
+        }
+        dim1 = rg_it->second;
+        dim2 = covariates_->quality_score_covariate_.key_from_value(qual);
+        if (dim2 < 0 || dim2 >= array.dims[1]) {
+            continue;
+        }
 
         long observation = stol(table.underlying_data_[i][observations_col]);
         double error = convert_to_double(table.underlying_data_[i][error_col], 2);
         double estimated_qual = convert_to_double(table.underlying_data_[i][qual_col], 10);
         RecalDatum datum{observation, error, estimated_qual};
-        array.put_value(datum, {dim1, dim2, dim3});
+        array.put_value(datum, {dim1, dim2, BQSR_MATCH});
     }
 }
 void BQSRReadTransformer::parse_external_table(const BQSRReport& table)
 {
-    int dim1 = 0, dim2 = 0, dim3 = 0, dim4 = 0;
+    int dim1 = 0, dim2 = 0, dim3 = -1;
     const int& rg_col = table.col_names_to_index_.at(RecalUtils::READGROUP_COLUMN_NAME);
     const int& qual_col = table.col_names_to_index_.at(RecalUtils::QUALITY_SCORE_COLUMN_NAME);
     const int& cov_name_col = table.col_names_to_index_.at(RecalUtils::COVARIATE_NAME_COLUMN_NAME);
@@ -354,26 +438,50 @@ void BQSRReadTransformer::parse_external_table(const BQSRReport& table)
         const std::string& cov_name = table.underlying_data_[i][cov_name_col];
         const std::string& cov_value = table.underlying_data_[i][cov_value_col];
         const std::string& event = table.underlying_data_[i][event_col];
+        if (!is_valid_bqsr_event(event)) {
+            throw std::invalid_argument("Unknown BQSR event type: " + event);
+        }
+        if (event != "M") {
+            continue;
+        }
+        auto rg_it = covariates_->rg_covariate_.rg_table_.find(rg);
+        if (rg_it == covariates_->rg_covariate_.rg_table_.end()) {
+            continue;
+        }
+        dim1 = rg_it->second;
+        dim2 = covariates_->quality_score_covariate_.key_from_value(qual);
+        if (cov_name == "Cycle") {
+            dim3 = covariates_->cycle_covariates_.key_from_value(cov_value);
+        }
+        else if (cov_name == "Context") {
+            dim3 = covariates_->context_covariates_.key_from_value(cov_value);
+        }
+        else {
+            continue;
+        }
 
-        dim1 = covariates_->rg_covariate_.rg_table_.at(rg);
-        dim2 = covariates_->quality_score_covariate_.key_from_value(qual);  // TODO: May instead by stoi.
-        if (cov_name == "Cycle") dim3 = covariates_->cycle_covariates_.key_from_value(cov_value);
-        if (cov_name == "Context") dim3 = covariates_->context_covariates_.key_from_value(cov_value);
-        dim4 = k_event_table.at(event);
+        RecalDatumArray& target_table = recalibration_tables_->get_table_by_name(cov_name);
+        if (dim2 < 0 || dim2 >= target_table.dims[1] || dim3 < 0 || dim3 >= target_table.dims[2]) {
+            continue;
+        }
 
         long observation = stol(table.underlying_data_[i][observations_col]);
         double error = convert_to_double(table.underlying_data_[i][error_col], 2);
         double estimated_qual = convert_to_double(table.underlying_data_[i][qual_col], 10);
         RecalDatum datum{observation, error, estimated_qual};
-        recalibration_tables_->get_table_by_name(cov_name).put_value(datum, {dim1, dim2, dim3, dim4});
+        target_table.put_value(datum, {dim1, dim2, dim3, BQSR_MATCH});
     }
 }
 
 static const uint32_t BQSR_BATCH_READS = (1024 * 1024);
-uint32_t reads_in_mem = 0;
+static std::atomic<uint64_t> reads_in_mem{0};
 
 bam1_t* bam_dup2(const bam1_t* bsrc, RingMemPool<bam1_t>* mem)
 {
+    if (bsrc->l_data < 0 || static_cast<uint32_t>(bsrc->l_data) > BAM_DATA_SIZE) {
+        bam1_t* bdst = bam_init1();
+        return bam_copy1(bdst, bsrc);
+    }
     bam1_t* bdst = mem->alloc();
 
     if (__glibc_unlikely(bdst == nullptr)) {
@@ -381,12 +489,12 @@ bam1_t* bam_dup2(const bam1_t* bsrc, RingMemPool<bam1_t>* mem)
         bdst = bam_copy1(bdst, bsrc);
         return bdst;
     }
-    reads_in_mem++;
+    reads_in_mem.fetch_add(1, std::memory_order_relaxed);
     memcpy(bdst->data, bsrc->data, bsrc->l_data);          // copy var-len data
     memcpy(&bdst->core, &bsrc->core, sizeof(bsrc->core));  // copy the rest
 
     bdst->l_data = bsrc->l_data;
-    bdst->m_data = bsrc->m_data;
+    bdst->m_data = BAM_DATA_SIZE;
     bdst->id = bsrc->id;
     return bdst;
 }
@@ -401,7 +509,7 @@ void BQSRReadTransformer::launch(ReadStream* stream, boost::asio::thread_pool* t
     uint32_t task_id = 0;
     int32_t last_tid = INT32_MAX;
     long total_count = 0;
-    int file_index;
+    int file_index = 0;
 
     while (!reads_finished_.load(std::memory_order_acquire)) {
         auto task = tasks_resource_->pop();
@@ -417,14 +525,18 @@ void BQSRReadTransformer::launch(ReadStream* stream, boost::asio::thread_pool* t
             bam1_t* item = stream->next(file_index);
             if (item == NULL || item->data == NULL) continue;
 
+            const int32_t item_tid = item->core.tid;
             bam1_t* copy = bam_dup2(item, mem_);
             stream->mem_recovery(item);
             batch_reads->emplace_back(copy);
             count++;
             total_count++;
 
-            if (__glibc_unlikely(last_tid != item->core.tid && last_tid != INT32_MAX)) {
-                last_tid = item->core.tid;
+            if (last_tid == INT32_MAX) {
+                last_tid = item_tid;
+            }
+            else if (__glibc_unlikely(last_tid != item_tid)) {
+                last_tid = item_tid;
                 break;
             }
 
@@ -456,7 +568,7 @@ void BQSRReadTransformer::launch(ReadStream* stream, boost::asio::thread_pool* t
     reads_done_.store(true, std::memory_order_release);
     RovacaLogger::info("ApplyBQSR task count {}", task_id);
     RovacaLogger::info("ApplyBQSR reads count {}", total_count);
-    RovacaLogger::info("reads in mem count {}", reads_in_mem);
+    RovacaLogger::info("reads in mem count {}", reads_in_mem.load(std::memory_order_relaxed));
 }
 
 void BQSRReadTransformer::reduce(BlockingQueue<std::shared_ptr<TransformTask>>* task_queue, ReducedQueue* reduced_queue)

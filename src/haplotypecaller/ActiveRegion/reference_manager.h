@@ -15,7 +15,7 @@ const int default_wes_prefetch_number = 10;
 
 class ReferenceManager
 {
-    static constexpr int padding = 500;
+    static constexpr hts_pos_t padding = 650;
 
 public:
     ReferenceManager(const std::string &reference, BedLoader *bed, int num)
@@ -44,7 +44,15 @@ public:
 
     contig_info_t &get_contig() { return contig; }
 
-    std::shared_ptr<char> get(int tid, int &length);
+    std::shared_ptr<char> get(int tid, hts_pos_t &length);
+
+    std::shared_ptr<char> get(int tid, int &length)
+    {
+        hts_pos_t len64 = 0;
+        auto ptr = get(tid, len64);
+        length = static_cast<int>(len64);
+        return ptr;
+    }
 
     void pop();
 

@@ -32,6 +32,7 @@ HaplotypeCallerArgs::~HaplotypeCallerArgs() {}
 
 void HaplotypeCallerArgs::initGQBands(const std::vector<int32_t>& specified_gq)
 {
+    GQBands_.clear();
     if (specified_gq.empty()) {
         for (int32_t i = 1; i <= 60; ++i) {
             GQBands_.push_back(i);
@@ -43,5 +44,7 @@ void HaplotypeCallerArgs::initGQBands(const std::vector<int32_t>& specified_gq)
     }
     else {
         std::copy(specified_gq.begin(), specified_gq.end(), std::back_inserter(GQBands_));
+        std::sort(GQBands_.begin(), GQBands_.end());
+        GQBands_.erase(std::unique(GQBands_.begin(), GQBands_.end()), GQBands_.end());
     }
 }

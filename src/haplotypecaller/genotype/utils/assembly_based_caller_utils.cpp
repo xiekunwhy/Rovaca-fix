@@ -188,7 +188,7 @@ ReadPileupVector AssemblyBasedCallerUtils::get_pileups_over_reference(const Read
     pReadPileup current_pileup;
     int64_t read_start_pos, ref_offset;
     uint32_t num_of_cigar, ce, ce_op, ce_length;
-    int32_t adaptor_boundary;
+    int64_t adaptor_boundary;
     int64_t insert_size;
     bool is_reverse_strand;
 
@@ -209,14 +209,13 @@ ReadPileupVector AssemblyBasedCallerUtils::get_pileups_over_reference(const Read
             ce_op = bam_cigar_op(ce);
             ce_length = bam_cigar_oplen(ce);
 
-            if (cigar_op_is_hard_clip(ce_op) || cigar_op_is_ins(ce_op)) {
-                query_offset += cigar_op_is_ins(ce_op) ? ce_length : 0;
+            if (cigar_op_is_hard_clip(ce_op) || cigar_op_is_ins(ce_op) || cigar_op_is_soft_clip(ce_op)) {
+                query_offset += consumes_read_bases(ce_op) ? ce_length : 0;
                 continue;
             }
 
             if (cigar_op_is_ref_skip(ce_op)) {
                 ref_offset += ce_length;
-                query_offset += ce_length;
                 continue;
             }
 
@@ -254,14 +253,13 @@ ReadPileupVector AssemblyBasedCallerUtils::get_pileups_over_reference(const Read
     return pileups;
 }
 
-bool AssemblyBasedCallerUtils::dont_include_read_in_pileup(int32_t adaptor_boundary, int64_t insert_size, bool is_reverse_strand,
+bool AssemblyBasedCallerUtils::dont_include_read_in_pileup(int64_t adaptor_boundary, int64_t insert_size, bool is_reverse_strand,
                                                            int64_t pos)
 {
     if (s_cannot_compute_adaptor_boundary == adaptor_boundary || insert_size > s_default_adaptor_size) {
         return false;
     }
-    auto pos_ = static_cast<int64_t>(pos);
-    return is_reverse_strand ? pos_ <= adaptor_boundary : pos_ >= adaptor_boundary;
+    return is_reverse_strand ? pos <= adaptor_boundary : pos >= adaptor_boundary;
 }
 
 VariantVector AssemblyBasedCallerUtils::phase_calls(const VariantVector& calls, const HaplotypeList& called_haplotypes)
@@ -455,10 +453,12 @@ pBases AssemblyBasedCallerUtils::create_unique_id(pVariant vc)
     int64_t start = vc->get_start();
     pAllele ref = vc->ref_allele();
     pAllele first_alt = vc->alternate_allele_at(0);
-    uint32_t digits = uint32_t(std::to_string(start).size()) + 2 + ref->length() + first_alt->length();
-    pBases id = new ALLOC_FLEXIBLE_IN_POOL(pool, Bases, digits, uint8_t) Bases{digits};
-    // note: 此处可能会有内存越界问题
-    sprintf((char*)id->data, "%ld_%s_%s", start, ref->get_display_string()->data, first_alt->get_display_string()->data);
+    const char* ref_str = reinterpret_cast<const char*>(ref->get_display_string()->data);
+    const char* alt_str = reinterpret_cast<const char*>(first_alt->get_display_string()->data);
+    int needed = std::snprintf(nullptr, 0, "%ld_%s_%s", start, ref_str, alt_str);
+    uint32_t alloc_len = static_cast<uint32_t>(std::max(0, needed)) + 1U;
+    pBases id = new ALLOC_FLEXIBLE_IN_POOL(pool, Bases, alloc_len, uint8_t) Bases{static_cast<uint32_t>(std::max(0, needed))};
+    std::snprintf(reinterpret_cast<char*>(id->data), alloc_len, "%ld_%s_%s", start, ref_str, alt_str);
     return id;
 }
 
@@ -470,6 +470,9 @@ pVariant AssemblyBasedCallerUtils::phase_vc(pVariant vc, pBases id, PhaseGroup p
     for (size_t i = 0, len = genotypes->size(); i < len; ++i) {
         g = genotypes->at(i);
         AlleleVector& alleles_in_genotype = const_cast<AlleleVector&>(g->alleles());
+        if (alleles_in_genotype.size() != 2) {
+            continue;
+        }
         if (g->is_het() && !is_site_specific_alt_allele(alleles_in_genotype.at(static_cast<int32_t>(phase_gt)))) {
             std::reverse(alleles_in_genotype.begin(), alleles_in_genotype.end());
         }
@@ -523,9 +526,12 @@ bool AssemblyBasedCallerUtils::contains_all(const HaplotypeSet& big, const Haplo
 
 void AssemblyBasedCallerUtils::retain_all(HaplotypeSet& src, const HaplotypeSet& target)
 {
-    for (pHaplotype h : src) {
-        if (!target.count(h)) {
-            src.erase(h);
+    for (auto it = src.begin(); it != src.end();) {
+        if (!target.count(*it)) {
+            it = src.erase(it);
+        }
+        else {
+            ++it;
         }
     }
 }

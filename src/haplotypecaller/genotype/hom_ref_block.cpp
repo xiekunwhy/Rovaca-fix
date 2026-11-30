@@ -82,11 +82,15 @@ bcf1_t *HomRefBlock::to_variant(bcf_hdr_t *vcf_herder, bam_hdr_t *bam_herder, [[
 {
     int32_t gq = !floor_blocks ? min_gq() : gq_lowerbound();
     int32_t dp = median_dp();
-    return AdapterUtils::variant2bcf(bam_herder, vcf_herder, tid_, start_, ref_allele_, int32_t(end_), dp, gq, min_dp_, min_pls_, b);
+    int32_t min_dp = (min_dp_ == INT32_MAX) ? 0 : min_dp_;
+    return AdapterUtils::variant2bcf(bam_herder, vcf_herder, tid_, start_, ref_allele_, end_, dp, gq, min_dp, min_pls_, b);
 }
 
 int32_t HomRefBlock::median_dp() const
 {
+    if (dps_.empty()) {
+        return 0;
+    }
     auto it = dps_.begin();
     advance(it, dps_.size() / 2);
     if (dps_.size() & 1) {

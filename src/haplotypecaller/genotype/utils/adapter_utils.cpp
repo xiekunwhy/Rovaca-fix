@@ -112,7 +112,7 @@ IntervalPair AdapterUtils::trim_region(HaplotypeVector& haplotypes, pRefFragment
         return {nullptr, nullptr};
     }
 
-    int64_t min_start = INT32_MAX, max_end = INT32_MIN;
+    int64_t min_start = INT64_MAX, max_end = INT64_MIN;
     std::for_each(variants_in_region.begin(), variants_in_region.end(), [&](pVariant vc) {
         min_start = std::min(min_start, vc->get_start());
         max_end = std::max(max_end, vc->get_stop());
@@ -228,10 +228,14 @@ HaplotypeVector AdapterUtils::trim_haplotype_by_region(const HaplotypeVector& ha
 ReadList AdapterUtils::filter_non_passing_reads1(ReadHashSet& reads, int32_t minimum_read_length_after_trimming, pMemoryPool pool)
 {
     ReadList filter_reads{pool};
-    for (pReadRecord read : reads) {
+    for (auto it = reads.begin(); it != reads.end();) {
+        pReadRecord read = *it;
         if (read->unclipped_read_length() < minimum_read_length_after_trimming) {
             filter_reads.push_back(read);
-            reads.erase(read);
+            it = reads.erase(it);
+        }
+        else {
+            ++it;
         }
     }
     return filter_reads;
@@ -240,11 +244,15 @@ ReadList AdapterUtils::filter_non_passing_reads1(ReadHashSet& reads, int32_t min
 ReadList AdapterUtils::filter_non_passing_reads2(ReadHashSet& reads, uint8_t mapping_quality_threshold, pMemoryPool pool)
 {
     ReadList filter_reads{pool};
-    for (pReadRecord read : reads) {
+    for (auto it = reads.begin(); it != reads.end();) {
+        pReadRecord read = *it;
         if (read->unclipped_read_length() < READ_LENGTH_FILTER_THRESHOLD || read->mapping_quality() < mapping_quality_threshold ||
             !mate_on_same_contig_or_no_mapped_mate(read)) {
             filter_reads.push_back(read);
-            reads.erase(read);
+            it = reads.erase(it);
+        }
+        else {
+            ++it;
         }
     }
     return filter_reads;
@@ -291,7 +299,7 @@ bcf1_t* AdapterUtils::variant2bcf(bam_hdr_t* bam_header, bcf_hdr_t* vcf_header, 
     return rec;
 }
 
-bcf1_t* AdapterUtils::variant2bcf(bam_hdr_t* bam_header, bcf_hdr_t* vcf_header, int32_t tid, int64_t pos, pAllele ref, int32_t block_end,
+bcf1_t* AdapterUtils::variant2bcf(bam_hdr_t* bam_header, bcf_hdr_t* vcf_header, int32_t tid, int64_t pos, pAllele ref, int64_t block_end,
                                   int32_t dp, int32_t gq, int32_t min_dp, const std::vector<int32_t>& pls, bcf1_t* rec)
 {
     int ret;
@@ -312,8 +320,14 @@ bcf1_t* AdapterUtils::variant2bcf(bam_hdr_t* bam_header, bcf_hdr_t* vcf_header, 
     // .. FILTER
     bcf_update_filter(vcf_header, rec, nullptr, 0);
     // .. INFO
-    ret = bcf_update_info_int32(vcf_header, rec, k_constan->k_end_key.c_str(), &block_end, 1);
-    CHECK_CONDITION_EXIT(ret != 0, "bcf_update_info_int32: {}", k_constan->k_end_key.c_str());
+    if (block_end <= static_cast<int64_t>(INT32_MAX) - 1) {
+        int32_t end32 = static_cast<int32_t>(block_end);
+        ret = bcf_update_info_int32(vcf_header, rec, k_constan->k_end_key.c_str(), &end32, 1);
+        CHECK_CONDITION_EXIT(ret != 0, "bcf_update_info_int32: {}", k_constan->k_end_key.c_str());
+    }
+    else {
+        rec->rlen = static_cast<hts_pos_t>(block_end - rec->pos);
+    }
     // .. FORMAT
     // hom-ref 块的 PL 个数为 ploidy + 1，据此写出 ploidy 个 0/0（bcf_gt_unphased(0)=2）
     const int32_t ploidy = pls.empty() ? HOM_GT_CUNT : int32_t(pls.size()) - 1;

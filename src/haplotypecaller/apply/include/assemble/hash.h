@@ -2,10 +2,12 @@
 #define __ASSEMBLE_GRAPH_HASH_H__
 #include <stdint.h>
 
+#include "hc_assemble_simple_thread_mem.h"
 #include "mem_pool_auto_enlarge.h"
 
-#define ASSEMBLE_GRAPH_HASH_NODES  (32768)
-#define HC_ASSEMBLE_GRAPH_HASH_MUL (31)
+#define ASSEMBLE_GRAPH_HASH_NODES      (32768)
+#define HC_ASSEMBLE_GRAPH_HASH_MUL     (31)
+#define ASSEMBLE_HASH_INLINE_KEY_BYTES (32)
 
 typedef struct assemble_graph_hash_node_t
 {
@@ -19,6 +21,7 @@ typedef struct assemble_graph_hash_node_t
 
     struct assemble_graph_hash_node_t* prev; /* hash iter CDL */
     struct assemble_graph_hash_node_t* next; /* hash iter CDL */
+    uint8_t inline_key[ASSEMBLE_HASH_INLINE_KEY_BYTES];
 } assemble_graph_hash_node, *p_assemble_graph_hash_node;
 
 typedef struct assemble_graph_hash_table_t
@@ -27,6 +30,7 @@ typedef struct assemble_graph_hash_table_t
     p_assemble_graph_hash_node node_list;
 
     p_auto_enlarge_mempool recal_table_mem;  // recal table线程内存
+    p_hc_assemble_thread_mem key_mem;        // 变长 key 内存池（避免 >56B key 溢出固定槽位）
     int size;                                /* size of the hash */
 
     int (*equal_func)(void*, void*);

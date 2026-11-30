@@ -6,5 +6,8 @@ RegionResource::~RegionResource()
     delete pool_;
     delete[] buffer_;
     delete[] assemble_result_buffer_;
-    if (db_manager) delete db_manager;
+    if (db_manager) {
+        db_manager->terminalization();
+        delete db_manager;
+    }
 }

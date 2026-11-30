@@ -79,24 +79,41 @@ void InterPairHMMComputer<Traits, ALLOCATOR>::precompute(MultiTestCase<Traits> &
     }
   }
   for (uint32_t i = 0; i < Traits::simd_width; i++) {
+    const uint32_t rslen = tc.test_cases[i].rslen;
     for (uint32_t j = tc.min_rslen; j < tc.max_rslen; j++) {
-      tc.rs_seqs[i + j * Traits::simd_width] = tc.test_cases[i].rs[j];
-      int _i = tc.test_cases[i].i[j] & 127;
-      int _d = tc.test_cases[i].d[j] & 127;
-      int _c = tc.test_cases[i].c[j] & 127;
-      int _q = tc.test_cases[i].q[j] & 127;
-      MainType dist = Context<MainType>::ph2pr[_q];
-      tc.distm[i + j * Traits::simd_width] = dist * one_third;
-      tc._1_distm[i + j * Traits::simd_width] = one - dist;
-      tc.gapm[i + j * Traits::simd_width] = one - Context<MainType>::ph2pr[_c];
-      tc.mm[i + j * Traits::simd_width] = ctx.set_mm_prob(_i, _d);
-      tc.mi[i + j * Traits::simd_width] = Context<MainType>::ph2pr[_i];
-      tc.ii[i + j * Traits::simd_width] = Context<MainType>::ph2pr[_c];
-      tc.md[i + j * Traits::simd_width] = Context<MainType>::ph2pr[_d];
-      tc.dd[i + j * Traits::simd_width] = Context<MainType>::ph2pr[_c];
+      if (j < rslen) {
+        tc.rs_seqs[i + j * Traits::simd_width] = tc.test_cases[i].rs[j];
+        int _i = tc.test_cases[i].i[j] & 127;
+        int _d = tc.test_cases[i].d[j] & 127;
+        int _c = tc.test_cases[i].c[j] & 127;
+        int _q = tc.test_cases[i].q[j] & 127;
+        MainType dist = Context<MainType>::ph2pr[_q];
+        tc.distm[i + j * Traits::simd_width] = dist * one_third;
+        tc._1_distm[i + j * Traits::simd_width] = one - dist;
+        tc.gapm[i + j * Traits::simd_width] = one - Context<MainType>::ph2pr[_c];
+        tc.mm[i + j * Traits::simd_width] = ctx.set_mm_prob(_i, _d);
+        tc.mi[i + j * Traits::simd_width] = Context<MainType>::ph2pr[_i];
+        tc.ii[i + j * Traits::simd_width] = Context<MainType>::ph2pr[_c];
+        tc.md[i + j * Traits::simd_width] = Context<MainType>::ph2pr[_d];
+        tc.dd[i + j * Traits::simd_width] = Context<MainType>::ph2pr[_c];
+      } else {
+        tc.rs_seqs[i + j * Traits::simd_width] = k_ambig_char;
+        tc.distm[i + j * Traits::simd_width] = MainType(0.0);
+        tc._1_distm[i + j * Traits::simd_width] = MainType(0.0);
+        tc.gapm[i + j * Traits::simd_width] = MainType(0.0);
+        tc.mm[i + j * Traits::simd_width] = MainType(0.0);
+        tc.mi[i + j * Traits::simd_width] = MainType(0.0);
+        tc.ii[i + j * Traits::simd_width] = MainType(0.0);
+        tc.md[i + j * Traits::simd_width] = MainType(0.0);
+        tc.dd[i + j * Traits::simd_width] = MainType(0.0);
+      }
     }
-    for (uint32_t j = 0; j < tc.test_cases[i].haplen; j++) {
+    const uint32_t haplen = tc.test_cases[i].haplen;
+    for (uint32_t j = 0; j < haplen; j++) {
       tc.hap_seqs[i + j * Traits::simd_width] = tc.test_cases[i].hap[j];
+    }
+    for (uint32_t j = haplen; j < tc.max_haplen; j++) {
+      tc.hap_seqs[i + j * Traits::simd_width] = k_ambig_char;
     }
   }
 }

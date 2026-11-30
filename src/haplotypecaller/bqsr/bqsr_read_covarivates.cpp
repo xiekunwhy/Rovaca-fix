@@ -3,12 +3,11 @@
 
 static int simple_base_to_base_index(uint8_t base) { return g_bqsr_seq_table[base]; }
 
-void ReadCovariates::record_rg_covariate_value()
+void ReadCovariates::record_rg_covariate_value(int rg_key)
 {
-    int key = 0;
     current_covariate_index = 0;
     for (uint32_t i = 0; i < read_len; ++i) {
-        add_covariate(key, key, key, i);
+        add_covariate(rg_key, rg_key, rg_key, i);
     }
 }
 void ReadCovariates::record_qual_score_covariate_value()
@@ -20,34 +19,30 @@ void ReadCovariates::record_qual_score_covariate_value()
 }
 void ReadCovariates::record_context_covariate_value()
 {
+    if (read_len_after_clip <= 0) {
+        return;
+    }
     current_covariate_index = 2;
-    for (uint32_t i = 0; i < read_len_after_clip; ++i) {
+    for (int32_t i = 0; i < read_len_after_clip; ++i) {
         int read_offset = negative_strand ? (read_len_after_clip - i - 1) : i;
-        add_covariate(i >= mismatch_keys.size() ? 0 : mismatch_keys[i], 0, 0, read_offset);
+        add_covariate(static_cast<size_t>(i) >= mismatch_keys.size() ? -1 : mismatch_keys[i], 0, 0, read_offset);
     }
 }
-void ReadCovariates::record_cycle_covariate_value()
+void ReadCovariates::record_cycle_covariate_value(int max_cycle)
 {
     current_covariate_index = 3;
     for (uint32_t i = 0; i < read_len; ++i) {
-        add_covariate(cycle_key(i, read, false, BQSR_MAXIMUM_CYCLE_VALUE), 0, 0, i);
+        add_covariate(cycle_key(i, read, false, max_cycle), 0, 0, i);
     }
 }
 
 void ReadCovariates::add_covariate(int mismatch, __attribute((unused)) int insertion, __attribute((unused)) int deletion, int read_offset)
 {
+    if (read_offset < 0 || static_cast<size_t>(read_offset) >= keys.size()) {
+        return;
+    }
     auto& match_keys = keys[read_offset];
     match_keys[current_covariate_index] = mismatch;
-
-    //     #ifdef __COUNT_INDEL__
-    //     auto& insert_keys = keys[BQSR_INSERT][read_offset];
-    //     auto& deletion_keys = keys[BQSR_DELETION][read_offset];
-    //     insert_keys[current_covariate_index] = insertion;
-    //     deletion_keys[current_covariate_index] = deletion;
-    // #else
-    //     (void)insertion;
-    //     (void)deletion;
-    // #endif
 }
 
 int get_stranded_clipped_bases(bam1_t* read, uint8_t* clipped_base, int low_qual_tail)
@@ -91,7 +86,7 @@ void context_with(std::vector<int>& mismatch_keys, int read_len, uint8_t* bases,
         current_penalty = context_size - 1;
         int offset = new_base_offset;
         int base_index;
-        while ((base_index = simple_base_to_base_index(bases[current_penalty])) != -1) {
+        while (current_penalty >= 0 && (base_index = simple_base_to_base_index(bases[current_penalty])) != -1) {
             current_key |= (base_index << offset);
             offset -= 2;
             current_penalty--;
@@ -148,7 +143,7 @@ int key_from_cycle(int cycle, int max_cycle)
 {
     int ret = std::abs(cycle);
     if (ret > max_cycle) {
-        throw std::out_of_range("abs of cycle cannot beyond max_cycle.");
+        return -1;
     }
     ret <<= 1;  // shift so we can add the "sign" bit
     if (cycle < 0) {

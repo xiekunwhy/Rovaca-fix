@@ -101,7 +101,7 @@ private:
          * genotype_likelihoods_result[_genotype_count]
          */
         DoubleVector read_allele_likelihood_by_allele_count(evidence_count * _allele_count * (_ploidy + 1), _pool);
-        DoubleVector2D read_likelihoods_by_genotype_index(_genotype_count, DoubleVector(evidence_count), _pool);
+        DoubleVector2D read_likelihoods_by_genotype_index(_genotype_count, DoubleVector(evidence_count, _pool), _pool);
         DoubleVector read_genotype_likelihood_components(_ploidy * evidence_count, _pool);
 
         DoubleVector genotype_likelihoods_result(_genotype_count, _pool);

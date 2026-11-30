@@ -11,8 +11,8 @@ enum AlleleType { REF = 0, SNP, INDEL, OTHER };
 
 pGenotypePriorCalculator GenotypePriorCalculator::assuming_hw(double snp_het, double indel_het)
 {
-    CHECK_CONDITION_EXIT(snp_het < 0, "snp-het in log10 scale must be 0 or a negative");
-    CHECK_CONDITION_EXIT(indel_het < 0, "indel-het in log10 scale must be 0 or a negative");
+    CHECK_CONDITION_EXIT(snp_het > 0.0, "snp-het in log10 scale must be 0 or a negative");
+    CHECK_CONDITION_EXIT(indel_het > 0.0, "indel-het in log10 scale must be 0 or a negative");
     double other_het = std::max(indel_het, snp_het);
     return new GenotypePriorCalculator(snp_het, snp_het * 2, indel_het, indel_het * 2, other_het, other_het * 2);
 }

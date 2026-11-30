@@ -33,9 +33,9 @@ unsigned int HcActiveBase::get_high_quality_soft_clips(bam1_t* bam)
     return ret;
 }
 
-static inline bool is_base_inside_adaptor(bam1_t* bam, hts_pos_t base_pos, int adaptor_boundary)
+static inline bool is_base_inside_adaptor(bam1_t* bam, hts_pos_t base_pos, hts_pos_t adaptor_boundary)
 {
-    if (adaptor_boundary == INT_MIN || bam->core.isize > 100) {
+    if (adaptor_boundary == INT64_MIN || bam->core.isize > 100) {
         return false;
     }
     return ((bam->core.flag & BAM_FREVERSE) != 0) ? base_pos <= adaptor_boundary : base_pos >= adaptor_boundary;
@@ -55,16 +55,16 @@ static bool hasWellDefFra(bam1_t* read)
     }
 }
 
-int HcActiveBase::get_adaptor_boundary(bam1_t* bam)
+hts_pos_t HcActiveBase::get_adaptor_boundary(bam1_t* bam)
 {
     if (!hasWellDefFra(bam)) {
-        return INT_MIN;
+        return INT64_MIN;
     }
     else if (bam->core.flag & BAM_FREVERSE) {
         return bam->core.mpos + 1 - 1;
     }
     else {
-        return bam->core.pos + 1 + abs(bam->core.isize);
+        return bam->core.pos + 1 + std::llabs(static_cast<long long>(bam->core.isize));
     }
 }
 
@@ -98,7 +98,7 @@ int HcActiveBase::process_bam_to_slot(bam1_t* bam, __attribute__((unused)) int i
     uint8_t* qual = bam_get_qual(bam);
     uint8_t* seq = bam_get_seq(bam);
     uint32_t* cigar = bam_get_cigar(bam);
-    int adaptorBoundary = get_adaptor_boundary(bam);
+    hts_pos_t adaptorBoundary = get_adaptor_boundary(bam);
     unsigned int hq_soft = get_high_quality_soft_clips(bam);
     hts_pos_t pos = bam->core.pos;
     int qpos = 0;
@@ -122,7 +122,7 @@ int HcActiveBase::process_bam_to_slot(bam1_t* bam, __attribute__((unused)) int i
                     m_ringbuffer_hist.increase_hist_storage(pos + k, HCActiveBaseStatus::VariantIDX, HC_REGION_REF_MODEL_DELETION_QUAL);
                 }
             }
-            else {
+            else if (this_op != BAM_CREF_SKIP) {
                 {
                     uint8_t base_qual = qual[qpos];
                     char base_seq = seq_nt16_str[bam_seqi(seq, qpos)];
@@ -285,9 +285,7 @@ double HcActiveBase::compute_biallelic_non_ref_posterior()
 
     for (int i = 0; i < m_ploidy + 1; i++) {
         m_likehood[i] = m_likehood[i] + log10binomial_coefficient(m_ploidy, i) +
-                        log_to_log10(lgamma(i + HC_REGION_RC_SNP_P) + lgamma(m_ploidy - i + HC_REGION_RC_REF_P));
-        // std::cerr << "i=" << i << "," << log10binomial_coefficient(m_ploidy, i) << ","
-        //           << log_to_log10(lgamma(i + HC_REGION_RC_SNP_P) + lgamma(m_ploidy - i + HC_REGION_RC_REF_P));
+                        log_to_log10(lgamma(i + m_rc_snp_p) + lgamma(m_ploidy - i + HC_REGION_RC_REF_P));
     }
     if (max_element_index(m_likehood, 0, m_ploidy + 1) == 0) return 0.0;
 

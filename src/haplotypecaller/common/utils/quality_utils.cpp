@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cmath>
+#include <mutex>
 
 namespace rovaca
 {
@@ -10,8 +11,8 @@ const double s_phred_to_log_prob_multiplier = -std::log10(10) / 10.0;
 const double s_log_prob_to_phred_multiplier = 1.0 / s_phred_to_log_prob_multiplier;
 const double s_min_log10_scaled_qual = std::log10(4.9E-324);
 
-/*! @brief maximum sense quality value */
-static constexpr int32_t s_max_qual = 254;
+/*! @brief maximum sense quality value (include 255/0xff missing-qual sentinel to prevent out_of_range) */
+static constexpr int32_t s_max_qual = 255;
 
 std::array<double, s_max_qual + 1> s_qual_to_error_prob_cache{};
 std::array<double, s_max_qual + 1> s_qual_to_prob_log10cache{};
@@ -41,9 +42,8 @@ double QualityUtils::phred_scale_log10error_rate(double error_rate_log10)
 
 void QualityUtils::init()
 {
-    static bool init = false;
-
-    if (!init) {
+    static std::once_flag init_once;
+    std::call_once(init_once, []() {
         for (int32_t i = 0; i <= s_max_qual; ++i) {
             s_qual_to_error_prob_cache[i] = std::pow(10.0, (double)i / -10.0);
         }
@@ -51,9 +51,7 @@ void QualityUtils::init()
         for (int32_t i = 0; i <= s_max_qual; ++i) {
             s_qual_to_prob_log10cache[i] = std::log10(1.0 - s_qual_to_error_prob_cache.at(i));
         }
-
-        init = true;
-    }
+    });
 }
 
 }  // namespace rovaca

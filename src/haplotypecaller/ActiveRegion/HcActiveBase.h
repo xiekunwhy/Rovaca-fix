@@ -83,7 +83,8 @@ struct ringBufferHistStorage
         : m_hist_count(pool)
         , m_hq_count(pool)
     {
-        hts_pos_t actual_size = std::min(actual_end - actual_start, buffer_size);
+        (void)actual_end;
+        hts_pos_t actual_size = buffer_size;
         m_hist_count.reserve(actual_size);
         m_hq_count.reserve(actual_size);
         for (hts_pos_t iter = 0; iter < actual_size; iter++) {
@@ -137,7 +138,8 @@ class HcActiveBase : public ActiveBase
 {
 public:
     HcActiveBase(std::pmr::memory_resource *pool, int ploidy, int tid, hts_pos_t start, hts_pos_t end, hts_pos_t actual_start,
-                 hts_pos_t actual_end, boost::dynamic_bitset<> *bit, int work_id, char *ref, int ref_len)
+                 hts_pos_t actual_end, boost::dynamic_bitset<> *bit, int work_id, char *ref, hts_pos_t ref_len,
+                 double snp_heterozygosity = 0.001)
         : ActiveBase(pool, tid, start, end, actual_start, actual_end, bit, work_id)
         , m_ringbuffer_hist(pool, actual_start, actual_end)
         , m_likehood(pool)
@@ -147,6 +149,7 @@ public:
         , m_ref(ref)
         , m_ref_len(ref_len)
         , m_ploidy(ploidy)
+        , m_rc_snp_p(snp_heterozygosity * 10.0)
     {
         // m_hist_count.reserve(actual_end - actual_start);
         m_likehood.resize(ploidy + 1);
@@ -189,8 +192,8 @@ public:
      * @param work_id ActiveBase的标号，用于多线程处理时候标识ActiveBase的顺序。
      */
     HcActiveBase(std::pmr::memory_resource *pool, int ploidy, int tid, hts_pos_t start, hts_pos_t end, boost::dynamic_bitset<> *bit,
-                 int work_id, char *ref, int ref_len)
-        : HcActiveBase(pool, ploidy, tid, start, end, start, end, bit, work_id, ref, ref_len)
+                 int work_id, char *ref, hts_pos_t ref_len, double snp_heterozygosity = 0.001)
+        : HcActiveBase(pool, ploidy, tid, start, end, start, end, bit, work_id, ref, ref_len, snp_heterozygosity)
     {}
 
     ~HcActiveBase() {}
@@ -220,7 +223,7 @@ public:
     /*为了单元测试，这个些接口只能在单元测试用*/
     static unsigned int get_high_quality_soft_clips(bam1_t *bam);
 
-    static int get_adaptor_boundary(bam1_t *bam);
+    static hts_pos_t get_adaptor_boundary(bam1_t *bam);
 
     void increase_hist(int offset, HCActiveBaseStatus status, uint8_t qual);
 
@@ -269,8 +272,9 @@ private:
     // 计算High Quality的均值和方差
     // std::pmr::vector<HighCount> m_hq_count;
     char *m_ref;
-    int m_ref_len;
+    hts_pos_t m_ref_len;
     int m_ploidy;
     double m_log10_ploidy;
+    double m_rc_snp_p;
 };
 #endif

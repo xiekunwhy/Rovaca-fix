@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 
 namespace pairhmm {
 namespace common {
@@ -91,7 +92,8 @@ template <>
 class Context<double> : public ContextBase<double> {
 public:
     Context() : ContextBase<double>() {
-        if (!staticMembersInitializedFlag) {
+        static std::once_flag init_once;
+        std::call_once(init_once, []() {
             initializeStaticMembers();
             
             for (int x = 0; x < 128; x++) {
@@ -103,7 +105,7 @@ public:
             RESULT_THRESHOLD = 0.0;
             
             staticMembersInitializedFlag = true;
-        }
+        });
     }
     
     double LOG10(double v) { return log10(v); }
@@ -131,7 +133,8 @@ template <>
 class Context<float> : public ContextBase<float> {
 public:
     Context() : ContextBase<float>() {
-        if (!staticMembersInitializedFlag) {
+        static std::once_flag init_once;
+        std::call_once(init_once, []() {
             initializeStaticMembers();
             
             for (int x = 0; x < 128; x++) {
@@ -143,7 +146,7 @@ public:
             RESULT_THRESHOLD = ldexpf(1.f, -110.f);
             
             staticMembersInitializedFlag = true;
-        }
+        });
     }
     
     float LOG10(float v) { return log10f(v); }

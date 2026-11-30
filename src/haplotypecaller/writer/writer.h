@@ -1,5 +1,6 @@
 #ifndef ROVACA_HC_WRITER_H_
 #define ROVACA_HC_WRITER_H_
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -8,6 +9,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #include "common/utils/object_pool.h"
@@ -62,13 +64,13 @@ private:
     bool csi_{false};
 
     OutputFile out_;
-    int32_t last_id_back_;
+    std::atomic<int32_t> last_id_back_;
     std::thread* merge_thread_;
+    int64_t spill_pid_{0};
+    std::mutex spill_mutex_;
+    std::unordered_set<std::string> active_spill_files_;
 
     ObjectPool<kstring_t*> ks_pool_;
-
-    char contig_cache[CONTIG_CACHE_SIZE]{};
-    char pos_cache[CONTIG_CACHE_SIZE]{};
 
     bool pre_is_del_{false};
     int32_t pre_tid_{INVALID_INT};
@@ -80,11 +82,12 @@ public:
     Writer(bool index, int32_t compression_level, pHCArgs args, bam_hdr_t* bam_hdr, htsThreadPool* tp,
            BlockingQueue<pWriterTask>* result_queue);
 
-    ~Writer() = default;
+    ~Writer();
 
     kstring_t* pop_bcf_cache();
     void push_bcf_cache(kstring_t* s);
     void close_file();
+    void cleanup_spill_files();
     htsFile* vcf_file_ptr() { return out_.out_file; }
 
     /*!
@@ -97,7 +100,7 @@ public:
      */
     void stop();
 
-    void update_last_id_back(int32_t id) { last_id_back_ = id; }
+    void update_last_id_back(int32_t id) { last_id_back_.store(id, std::memory_order_release); }
 
     bcf_hdr_t* bcf_header() const { return out_.hdr; }
 
@@ -116,9 +119,10 @@ private:
     // 与 htslib 的 vcf_write 一致，TBI/CSI 都维护已观察 contig 的 tid 映射和 meta
     int32_t index_tid_for_push(int32_t tid, const char* contig_name);
 
+    std::string make_spill_filename(int32_t source_id) const;
     static bool is_gz_file(const char* filename);
     static std::string generate_gvcf_block_line(int32_t min_gq, int32_t max_gq);
-    static std::string generate_contig_line(const char* chr_name, uint32_t len);
+    static std::string generate_contig_line(const char* chr_name, int64_t len);
     static std::string generate_command_line(const char* tool_name, const char* command_line);
 
     static void generate_gvcf_block(bcf_hdr_t* hdr, pHCArgs args);

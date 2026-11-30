@@ -54,7 +54,7 @@ public:
     {
         set_type(stream_type::filtered);
     }
-    ~ReadsFilterIterator() {}
+    ~ReadsFilterIterator() { delete reads_iterator_; }
     bool has_next() override { return reads_iterator_->has_next(); }
     bam1_t* next(int& file_index) override
     {
@@ -206,7 +206,8 @@ public:
     bam1_t* next(__attribute((unused)) int& file_index) override { return reduced_queue_->pop(); }
     void deallocate_bqsr_mem(bam1_t* bam) override
     {
-        if (!bam_get_mempolicy(bam)) {
+        if (!bam) return;
+        if (!bam_get_mempolicy(bam) || !mem_->is_from_pool(bam)) {
             bam_destroy1(bam);
             return;
         }
@@ -234,11 +235,18 @@ public:
     {
         set_type(stream_type::downsampled);
     }
-    ~ReadsDownsampleIterator() {}
-    bool has_next() override { return reads_iterator_->has_next() && !downsampler_->has_finalized_items(); }
+    ~ReadsDownsampleIterator()
+    {
+        for (bam1_t* r : cache) {
+            if (r) reads_iterator_->mem_recovery(r);
+        }
+        cache.clear();
+        delete reads_iterator_;
+    }
+    bool has_next() override { return !cache.empty() || downsampler_->has_finalized_items() || reads_iterator_->has_next(); }
     bam1_t* next(int& file_index) override
     {
-    file_index = 0;  // Temporary.
+        file_index = 0;  // Temporary.
         load_next_item();
         bam1_t* ret = next_item;
         return ret;
@@ -246,6 +254,9 @@ public:
 
     bool load_next_item()
     {
+        if (cache.empty() && downsampler_->has_finalized_items()) {
+            downsampler_->consume_finalized_items(cache);
+        }
         if (!cache.empty() || (cache.empty() && apply())) {
             next_item = cache.front();
             cache.pop_front();
@@ -253,14 +264,14 @@ public:
         else {
             next_item = nullptr;
         }
-    // Prefer to pop reads from cache first.
+        // Prefer to pop reads from cache first.
         return next_item != nullptr;
     }
 
     bool apply()
     {
-        while (has_next()) {
-            int file_index;
+        while (reads_iterator_->has_next() && !downsampler_->has_finalized_items()) {
+            int file_index = 0;
             auto item = reads_iterator_->next(file_index);
             if (item == NULL || item->data == NULL) continue;
             // This interface returns reads that need to be downsampled.

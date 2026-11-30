@@ -127,7 +127,9 @@ int hc_assemble_gatk_sw_align(p_gatk_sw_storage align)
         int loop_size;
         int lowInitValue = INT_MIN / 2;
 
-        if (align->input.ref_len == 0 || align->input.alt_len == 0) {
+        if (align->input.ref_len == 0 || align->input.alt_len == 0 ||
+            align->input.ref_len >= GATK_SW_SEQ_MAX_LEN - 4 || align->input.alt_len >= GATK_SW_SEQ_MAX_LEN - 4) {
+            align->output.cigar_len = 0;
             return 0;
         }
 

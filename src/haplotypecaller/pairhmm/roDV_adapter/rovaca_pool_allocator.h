@@ -56,12 +56,14 @@ public:
         count += max_simd_width * max_rslen * max_seq_type;
         // hap_seqs
         count += max_simd_width * max_haplen * max_seq_type;
+        // Alignment slack for up to 16 64-byte aligned buffers
+        count += 16 * 64;
 
         return count;
     }
     void* allocate(size_t size_bytes, size_t alignment)
     {
-        if (alignment < 2 || (alignment & (alignment - 1)) != 0) {
+        if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
             return nullptr;
         }
         if (cache_ && std::align(alignment, size_bytes, cache_, unused_capacity_)) {

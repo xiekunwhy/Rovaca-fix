@@ -2,10 +2,9 @@
 #define ROVACA_SIGNAL_EXCEPTHON_H
 
 #include <csignal>
+#include <cstring>
 #include <stdexcept>
-
-#include "rovaca_logger.h"
-#include "rovaca_tool.hpp"
+#include <unistd.h>
 
 class RovacaSignalException : public std::runtime_error
 {
@@ -21,28 +20,27 @@ private:
     RovacaSignalHandler() = default;
 
 public:
-    static void setup_signal_handler();
-    static void signal_handler(int signal);
+    static inline void setup_signal_handler()
+    {
+        std::signal(SIGINT, signal_handler);
+        std::signal(SIGTERM, signal_handler);
+    }
+
+    static inline void signal_handler(int signal)
+    {
+        if (signal == SIGINT) {
+            static constexpr const char msg[] = "[rovaca] received signal SIGINT, exiting.\n";
+            ssize_t ignored = ::write(STDERR_FILENO, msg, sizeof(msg) - 1);
+            (void)ignored;
+            _exit(128 + SIGINT);
+        }
+        if (signal == SIGTERM) {
+            static constexpr const char msg[] = "[rovaca] received signal SIGTERM, exiting.\n";
+            ssize_t ignored = ::write(STDERR_FILENO, msg, sizeof(msg) - 1);
+            (void)ignored;
+            _exit(128 + SIGTERM);
+        }
+    }
 };
-
-void RovacaSignalHandler::setup_signal_handler()
-{
-    std::signal(SIGINT, signal_handler);
-    std::signal(SIGTERM, signal_handler);
-}
-
-void RovacaSignalHandler::signal_handler(int signal)
-{
-    if (signal == SIGINT) {
-        RovacaLogger::error("recieved signal: SIGINT. exiting");
-        if (k_outfile != nullptr) hts_close(k_outfile);
-        _exit(-1);
-    }
-    if (signal == SIGTERM) {
-        RovacaLogger::error("recieved signal: SIGTERM. exiting");
-        if (k_outfile != nullptr) hts_close(k_outfile);
-        _exit(-1);
-    }
-}
 
 #endif  // Rovaca_SIGNAL_EXCEPTHON_H

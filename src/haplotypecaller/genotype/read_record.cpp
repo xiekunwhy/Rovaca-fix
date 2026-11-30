@@ -103,7 +103,7 @@ uint16_t ReadRecord::qname_len() const { return _raw_bam->core.l_qname; }
 
 bool ReadRecord::mate_on_same_contig_or_no_mapped_mate_read() const
 {
-    return !is_paired() || is_unmapped() || (!is_unmapped() && get_tid() == mate_tid());
+    return !is_paired() || mate_is_unmapped() || (!is_unmapped() && get_tid() == mate_tid());
 }
 
 int64_t ReadRecord::get_soft_start()
@@ -209,7 +209,7 @@ void ReadRecord::gap_conts(pBases base) const
     memset(base->data, '+' - 33, len);
 }
 
-int32_t ReadRecord::get_adaptor_bounder()
+int64_t ReadRecord::get_adaptor_bounder()
 {
     if (_realigned_result && _realigned_result->_new_adaptor_bounder == INVALID_INT) {
         _realigned_result->_new_adaptor_bounder = get_adaptor_boundary(1);
@@ -330,17 +330,17 @@ bool ReadRecord::has_well_defined_fragment_size() const
     }
 }
 
-int32_t ReadRecord::get_adaptor_boundary(int)
+int64_t ReadRecord::get_adaptor_boundary(int)
 {
     if (!has_well_defined_fragment_size()) {
         return s_cannot_compute_adaptor_boundary;
     }
     else if (is_reverse_strand()) {
-        return int32_t(mate_pos() - 1);
+        return mate_pos() - 1;
     }
     else {
-        auto ins_size = int32_t(std::abs(insert_size()));
-        return int32_t(get_start()) + ins_size;
+        int64_t ins_size = std::llabs(insert_size());
+        return get_start() + ins_size;
     }
 }
 

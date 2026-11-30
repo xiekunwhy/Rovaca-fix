@@ -8,7 +8,7 @@ namespace rovaca
 
 void* RovacaMemoryPool::do_allocate(size_t _bytes, size_t _alignment)
 {
-    if (_alignment < 2 || (_alignment & (_alignment - 1)) != 0) {
+    if (_alignment == 0 || (_alignment & (_alignment - 1)) != 0) {
         return nullptr;
     }
 

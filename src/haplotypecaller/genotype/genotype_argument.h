@@ -21,6 +21,7 @@ public:  // 当前一直使用默认值的参数
     int32_t sample_ploidy{2};
     uint32_t max_mnp_distance{0};
     int32_t max_alternate_alleles{6};
+    int32_t max_genotype_count{1024};
     double contamination_fraction{0.0};
     bool dont_use_dragstr_priors{false};
     const char* dragstr_params{nullptr};
@@ -73,7 +74,7 @@ public:
         reference_confidence_mode = mode;
         standard_confidence_for_calling = reference_confidence_mode == ReferenceConfidenceMode::GVCF ? 0 : 30;
         annotate_all_sites_with_pls = reference_confidence_mode == ReferenceConfidenceMode::GVCF;
-        do_not_run_physical_phasing = reference_confidence_mode != ReferenceConfidenceMode::GVCF;
+        do_not_run_physical_phasing = false;
     }
 
     /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */

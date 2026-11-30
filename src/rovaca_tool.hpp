@@ -21,7 +21,6 @@
 
 using UniqueStream = std::unique_ptr<ReadStream>;
 using RGHashMap = std::unordered_map<std::string, std::string>;
-static htsFile *k_outfile = nullptr;
 class RovacaTool
 {
 public:
@@ -60,6 +59,7 @@ public:
     std::vector<bam_hdr_t *> bam_headers_;
     std::vector<std::string> samplelist_;
     std::vector<std::string> read_group_id_;
+    std::unordered_map<std::string, std::string> rg_id_to_pu_;
     contig_info_t fast_dict_;
     bam_hdr_t *merged_header_;
     bool wes_;
@@ -90,7 +90,10 @@ inline RovacaTool::RovacaTool()
     , chr_list_({})
     , bam_headers_({})
     , samplelist_({})
+    , read_group_id_({})
+    , rg_id_to_pu_({})
     , fast_dict_({})
+    , merged_header_(nullptr)
     , wes_(false)
     , user_interval_(nullptr)
     , read_path_("")
@@ -108,8 +111,13 @@ inline RovacaTool::~RovacaTool()
 {
     bam_loader_.reset();
     filter_.reset();
-    hts_tpool_destroy(stream_pool_->pool);
-    RovacaLogger::info("Rovaca-{} completed.", rovaca_args_->tool());
+    if (stream_pool_ && stream_pool_->pool) {
+        hts_tpool_destroy(stream_pool_->pool);
+        stream_pool_->pool = nullptr;
+    }
+    if (rovaca_args_) {
+        RovacaLogger::info("Rovaca-{} completed.", rovaca_args_->tool());
+    }
 }
 
 inline bool RovacaTool::initialize_args(int argc, char *argv[])
@@ -120,6 +128,10 @@ inline bool RovacaTool::initialize_args(int argc, char *argv[])
 
 inline bool RovacaTool::start_up()
 {
+    interval_path_ = rovaca_args_->bed_path();
+    interval_padding_ = rovaca_args_->interval_padding();
+    wes_ = !interval_path_.empty();
+
     if (!initialize_stream_pool()) {
         RovacaLogger::error("failed to initialize stream pool");
         return false;
@@ -164,49 +176,98 @@ inline bool RovacaTool::initialize_stream_pool()
 
 inline bool RovacaTool::initialize_bam()
 {
-    read_path_ = rovaca_args_->bam_path()[0];
-    bam_loader_ = std::make_unique<BamLoader>(read_path_.c_str(), stream_pool_.get(), wes_);
-    // Get bamhdr from bam.
+    const auto &bam_files = rovaca_args_->bam_path();
+    if (bam_files.empty()) {
+        return false;
+    }
+    read_path_ = bam_files[0];
+    std::vector<const char *> bam_cstrs;
+    bam_cstrs.reserve(bam_files.size());
+    for (const auto &p : bam_files) {
+        bam_cstrs.push_back(p.c_str());
+    }
+    bam_loader_ = std::make_unique<BamLoader>(bam_cstrs, stream_pool_.get(), wes_);
     bam_headers_ = bam_loader_->get_sam_hdr();
-    // TODO: For multiple bam files, header need to be merged.
+    if (bam_headers_.empty() || bam_headers_[0] == nullptr) {
+        return false;
+    }
     merged_header_ = bam_headers_[0];
     auto hdr = merged_header_;
     for (int i = 0; i < hdr->n_targets; ++i) {
         std::string chr_name = *(hdr->target_name + i);
-        uint32_t chr_len = *(hdr->target_len + i);
+        int64_t chr_len = sam_hdr_tid2len(hdr, i);
         bam_contigs_.push_back({chr_name, chr_len});
+    }
+    // Verify multi-BAM headers share identical contig dictionaries
+    for (size_t f = 1; f < bam_headers_.size(); ++f) {
+        bam_hdr_t *fhdr = bam_headers_[f];
+        if (!fhdr || fhdr->n_targets != hdr->n_targets) {
+            RovacaLogger::error("input BAM/CRAM files have incompatible contig headers ({} vs {})", read_path_, bam_files[f]);
+            return false;
+        }
+        for (int i = 0; i < hdr->n_targets; ++i) {
+            if (std::strcmp(fhdr->target_name[i], hdr->target_name[i]) != 0 ||
+                sam_hdr_tid2len(fhdr, i) != sam_hdr_tid2len(hdr, i)) {
+                RovacaLogger::error("input BAM/CRAM files have mismatched contig {} ({} vs {})", hdr->target_name[i], read_path_,
+                                    bam_files[f]);
+                return false;
+            }
+        }
     }
 
     kstring_t rg_value{0, 0, nullptr};
-    const int rg_count = sam_hdr_count_lines(hdr, "RG");
-    for (int i = 0; i < rg_count; ++i) {
-        RGHashMap read_group;
-        std::string id;
-        if (sam_hdr_find_tag_pos(hdr, "RG", i, "ID", &rg_value) == 0 && rg_value.l > 0) {
-            id.assign(rg_value.s, rg_value.l);
-            read_group["ID"] = id;
-            if (std::find(read_group_id_.begin(), read_group_id_.end(), id) == read_group_id_.end()) {
-                read_group_id_.push_back(id);
+    std::vector<std::string> sm_samples;
+    std::vector<std::string> id_fallbacks;
+    for (bam_hdr_t *cur_hdr : bam_headers_) {
+        const int rg_count = sam_hdr_count_lines(cur_hdr, "RG");
+        for (int i = 0; i < rg_count; ++i) {
+            RGHashMap read_group;
+            std::string id;
+            if (sam_hdr_find_tag_pos(cur_hdr, "RG", i, "ID", &rg_value) == 0 && rg_value.l > 0) {
+                id.assign(rg_value.s, rg_value.l);
+                read_group["ID"] = id;
+                if (std::find(read_group_id_.begin(), read_group_id_.end(), id) == read_group_id_.end()) {
+                    read_group_id_.push_back(id);
+                }
             }
-        }
-        if (sam_hdr_find_tag_pos(hdr, "RG", i, "SM", &rg_value) == 0 && rg_value.l > 0) {
-            std::string sample(rg_value.s, rg_value.l);
-            read_group["SM"] = sample;
-            if (std::find(samplelist_.begin(), samplelist_.end(), sample) == samplelist_.end()) {
-                samplelist_.push_back(std::move(sample));
+            if (sam_hdr_find_tag_pos(cur_hdr, "RG", i, "PU", &rg_value) == 0 && rg_value.l > 0) {
+                std::string pu(rg_value.s, rg_value.l);
+                read_group["PU"] = pu;
+                if (!id.empty()) {
+                    rg_id_to_pu_[id] = pu;
+                }
             }
+            if (sam_hdr_find_tag_pos(cur_hdr, "RG", i, "SM", &rg_value) == 0 && rg_value.l > 0) {
+                std::string sample(rg_value.s, rg_value.l);
+                read_group["SM"] = sample;
+                if (std::find(sm_samples.begin(), sm_samples.end(), sample) == sm_samples.end()) {
+                    sm_samples.push_back(std::move(sample));
+                }
+            }
+            else if (!id.empty() && std::find(id_fallbacks.begin(), id_fallbacks.end(), id) == id_fallbacks.end()) {
+                id_fallbacks.push_back(id);
+            }
+            read_group_map_.emplace_back(std::move(read_group));
         }
-        else if (!id.empty() && std::find(samplelist_.begin(), samplelist_.end(), id) == samplelist_.end()) {
-            samplelist_.push_back(id);
-        }
-        read_group_map_.emplace_back(std::move(read_group));
     }
     ks_free(&rg_value);
 
     if (!rovaca_args_->sample_name().empty()) {
         samplelist_.assign(1, rovaca_args_->sample_name());
     }
-    else if (samplelist_.empty()) {
+    else if (!sm_samples.empty()) {
+        if (sm_samples.size() > 1) {
+            RovacaLogger::error("multiple samples (@RG/SM) detected in input BAM(s); HaplotypeCaller operates on a single sample "
+                                "(pass --sample-name to override)");
+            return false;
+        }
+        samplelist_ = std::move(sm_samples);
+    }
+    else if (!id_fallbacks.empty()) {
+        samplelist_.assign(1, id_fallbacks.front());
+        RovacaLogger::warn("no SM tag found in @RG header; using @RG/ID '{}' as sample name", samplelist_.front());
+    }
+    else {
         std::string fallback = read_path_;
         const size_t slash = fallback.find_last_of("/\\");
         if (slash != std::string::npos) fallback = fallback.substr(slash + 1);
@@ -244,22 +305,27 @@ inline bool RovacaTool::initialize_regions()
     for (const auto &pair : bed_intervals_) {
         const std::string &chr = pair.first;
         p_bed_intervals intervals = pair.second;
-        uint32_t tid = sam_hdr_name2tid(merged_header_, chr.c_str());
-        uint64_t ref_len = fast_dict_.idict[tid];
+        int32_t tid = sam_hdr_name2tid(merged_header_, chr.c_str());
+        if (tid < 0) {
+            RovacaLogger::error("contig {} in interval file does not exist in BAM header", chr);
+            ret = false;
+            continue;
+        }
+        int64_t ref_len = static_cast<int64_t>(fast_dict_.idict[tid]);
         for (int i = 0; i < intervals->n; ++i) {
-            long int interval_len = intervals->end[i] - intervals->start[i];
+            int64_t interval_len = intervals->end[i] - intervals->start[i];
 
-            if (interval_len < 0) {
+            if (intervals->start[i] < 0 || interval_len < 0) {
                 RovacaLogger::error("interval {} get a negative length", intervals->regarry[i]);
                 ret = false;
             }
-            if (interval_len > static_cast<long int>(ref_len)) {
+            if (intervals->end[i] > ref_len || interval_len > ref_len) {
                 RovacaLogger::error("interval {} is beyond ref length {}", intervals->regarry[i], ref_len);
                 ret = false;
             }
         }
     }
-    return !chr_list_.empty() && ret;
+    return (wes_ ? ret : (!chr_list_.empty() && ret));
 }
 
 inline bool RovacaTool::initialize_reference()
@@ -331,7 +397,9 @@ public:
         for (const auto &it : creators) {
             all_tools.append(it.first).append(",");
         }
-        all_tools.back() = '\0';
+        if (!all_tools.empty()) {
+            all_tools.pop_back();
+        }
         RovacaLogger::info("supported tools: {}", all_tools);
 
         return 0;

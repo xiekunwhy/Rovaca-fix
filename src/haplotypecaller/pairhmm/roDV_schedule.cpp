@@ -69,8 +69,8 @@ static_assert(sizeof(HapReadPair) <= 12, "HapReadPair should remain compact");
 
 constexpr uint32_t kMaxAllowedHaplotypeIndex = 4095;    // 原始 2048，留有余量
 constexpr uint32_t kMaxAllowedReadIndex = 140'000'000;  // 原始 128M，适度放宽
-constexpr uint16_t kMaxAllowedHaplotypeLength = 1536;   // 原始 1024，适度放宽
-constexpr uint16_t kMaxAllowedReadLength = 768;         // 原始 512，适度放宽
+constexpr uint16_t kMaxAllowedHaplotypeLength = 8192;   // 放宽上限以支持长活性区域与大插入单倍型
+constexpr uint16_t kMaxAllowedReadLength = 8192;        // 放宽上限以支持长读长与合并片段
 
 // 辅助结构：表示一组（模板化以支持不同的容器类型）
 template <typename IndexContainer = std::vector<size_t>>
@@ -653,8 +653,9 @@ bool schedule_pairhmm_with_allocator(const rovaca::HaplotypeVector &hs, rovaca::
         using GroupType = Group<std::pmr::vector<size_t>>;
         std::pmr::vector<GroupType> float_groups(pool);
         float_groups = greedy_grouping<decltype(pairs), decltype(float_groups)>(pairs, max_idle_ratio_float, float_simd_width);
-        pairhmm::common::TestCase *tc = (pairhmm::common::TestCase *)pool->allocate(float_simd_width * sizeof(pairhmm::common::TestCase));
-        double *results = (double *)pool->allocate(float_simd_width * sizeof(double));
+        pairhmm::common::TestCase *tc = (pairhmm::common::TestCase *)pool->allocate(
+            float_simd_width * sizeof(pairhmm::common::TestCase), alignof(pairhmm::common::TestCase));
+        double *results = (double *)pool->allocate(float_simd_width * sizeof(double), 64);
         for (const auto &group : float_groups) {
             for (uint32_t i = 0; i < float_simd_width; i++) {
                 const auto &pair = pairs[group.pair_indices[i]];
@@ -716,8 +717,9 @@ bool schedule_pairhmm_with_allocator(const rovaca::HaplotypeVector &hs, rovaca::
 
     // 第二步：尝试double类型分组
     if (double_simd_width > 0) {
-        pairhmm::common::TestCase *tc = (pairhmm::common::TestCase *)pool->allocate(double_simd_width * sizeof(pairhmm::common::TestCase));
-        double *results = (double *)pool->allocate(double_simd_width * sizeof(double));
+        pairhmm::common::TestCase *tc = (pairhmm::common::TestCase *)pool->allocate(
+            double_simd_width * sizeof(pairhmm::common::TestCase), alignof(pairhmm::common::TestCase));
+        double *results = (double *)pool->allocate(double_simd_width * sizeof(double), 64);
 
         for (auto &pair : pairs) {
             if (!processed_float[pair.hap_idx * N + pair.read_idx]) {

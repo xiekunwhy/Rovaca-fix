@@ -37,7 +37,11 @@ public:
             return _static_cache[num_alleles - 1][ploidy - 1];
         }
 
-        return (int32_t)boost::math::binomial_coefficient<double>(num_alleles + ploidy - 1, ploidy);
+        const double count = boost::math::binomial_coefficient<double>(num_alleles + ploidy - 1, ploidy);
+        if (count >= static_cast<double>(INT32_MAX)) {
+            return INT32_MAX;
+        }
+        return static_cast<int32_t>(count);
     }
 
     /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */

@@ -57,7 +57,7 @@ void realign_reads_to_their_best_haplotype(pRHLikelihoods read_likelihoods, pHap
 ReadPileupVector get_pileups_over_reference(const ReadHashSet& un_sorted_reads, pSimpleInterval active_loc, pBases ref,
                                             int64_t bases_offset, pMemoryPool pool);
 
-bool dont_include_read_in_pileup(int32_t adaptor_boundary, int64_t insert_size, bool is_reverse_strand, int64_t pos);
+bool dont_include_read_in_pileup(int64_t adaptor_boundary, int64_t insert_size, bool is_reverse_strand, int64_t pos);
 
 /*!
  * @brief 对单个等位基因进行分相(phasing)。分相是指确定一对等位基因中的每个等位基因来自哪个亲本

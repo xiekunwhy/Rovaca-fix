@@ -273,10 +273,10 @@ void ROVACAVariantContextUtils::make_genotype_call(int32_t ploidy, pGenotype g, 
                 }
                 else {
                     g->set_alleles(std::move(final_alleles));
-                }
-                int32_t num_alt_alleles = (int32_t)alleles_to_use.size() - 1;
-                if (num_alt_alleles > 0) {
-                    g->set_log10perror(GenotypeLikelihoods::get_gq_log10from_likelihoods(max_likelihood_index, likelihoods, pool));
+                    int32_t num_alt_alleles = (int32_t)alleles_to_use.size() - 1;
+                    if (num_alt_alleles > 0) {
+                        g->set_log10perror(GenotypeLikelihoods::get_gq_log10from_likelihoods(max_likelihood_index, likelihoods, pool));
+                    }
                 }
             }
             break;

@@ -8,11 +8,13 @@
 #include "event_map.h"
 #include "forward.h"
 #include "genotype.h"
+#include "genotype_allele_counts_manger.hpp"
 #include "genotype_argument.h"
 #include "genotype_likelihoods.h"
 #include "genotype_macors.h"
 #include "genotype_prior_calculator.h"
 #include "genotypes_context.hpp"
+#include "haplotype.h"
 #include "homogeneous_ploidy_model.hpp"
 #include "independent_sample_genotypes_model.h"
 #include "indexed_allele_list.hpp"
@@ -37,6 +39,23 @@ namespace rovaca
 {
 
 static constexpr int32_t s_too_long_pl = 100000;
+
+static int64_t safe_genotype_count(int32_t ploidy, int32_t allele_count)
+{
+    if (ploidy <= 0 || allele_count <= 0) return 0;
+    if (allele_count == 1) return 1;
+    int32_t n = ploidy + allele_count - 1;
+    int32_t k = std::min(ploidy, allele_count - 1);
+    int64_t res = 1;
+    for (int32_t i = 1; i <= k; ++i) {
+        __int128 next = static_cast<__int128>(res) * (n - k + i) / i;
+        if (next > INT32_MAX) {
+            return INT32_MAX;
+        }
+        res = static_cast<int64_t>(next);
+    }
+    return res;
+}
 
 struct OutputAlleleSubset
 {
@@ -79,7 +98,6 @@ void GermlineGenotyingEngine::init_engine_per_loop(pHCArgs args, pMemoryPool poo
     _header = header;
     _sample_list = samples;
     _ploidy_model = pm;
-    _upstream_deletions_loc.clear();
 
     if (ROVACA_UNLIKELY(!_block_combiner)) {
         _block_combiner = new BlockCombiner{args->gvcf_gq_bands, bcf_hdr, header, false,
@@ -134,15 +152,23 @@ CalledHaplotypes GermlineGenotyingEngine::assign_genotype_likelihoods(pRHLikelih
         merged_alleles_list_size_before_possible_trimming = merged_vc->allele_num();
         AlleleToHaplotypeVectorMap allele_mapper = AssemblyBasedCallerUtils::create_allele_mapper(haplotypes, merged_vc, loc, !esd);
 
-        if (ROVACA_UNLIKELY(allele_mapper.size() > PRACTICAL_ALLELE_COUNT_TWO_PLOIDY)) {
-            merged_vc = remove_alt_alleles_if_too_many_genotypes(ploidy, allele_mapper, merged_vc);
+        int32_t total_allele_count = static_cast<int32_t>(merged_vc->allele_num()) + (erc ? 1 : 0);
+        if (ROVACA_UNLIKELY(total_allele_count >= s_maximum_allele ||
+                            safe_genotype_count(ploidy, total_allele_count) > _args->max_genotype_count)) {
+            int32_t target_allele_num = 2;
+            while (target_allele_num + 1 + (erc ? 1 : 0) < s_maximum_allele &&
+                   safe_genotype_count(ploidy, target_allele_num + 1 + (erc ? 1 : 0)) <= _args->max_genotype_count) {
+                ++target_allele_num;
+            }
+            merged_vc = remove_alt_alleles_if_too_many_genotypes(target_allele_num - 1, allele_mapper, merged_vc, _pool);
             if (nullptr == merged_vc) continue;
+            allele_mapper = AssemblyBasedCallerUtils::create_allele_mapper(haplotypes, merged_vc, loc, !esd);
         }
 
         const AlleleVector& alleles = merged_vc->alleles();
         pRALikelihoods ra_likelihoods = rh_likelihoods->marginalize(alleles, allele_mapper);
 
-        contig_length = int64_t(_header->target_len[merged_vc->get_tid()]);
+        contig_length = static_cast<int64_t>(sam_hdr_tid2len(_header, merged_vc->get_tid()));
         variant_calling_relevant_overlap = SimpleInterval::create(*merged_vc, _pool)->expand_within_contig(irom, contig_length, _pool);
         ra_likelihoods->retain_evidence(variant_calling_relevant_overlap);
         ra_likelihoods->set_variant_calling_subset_used(variant_calling_relevant_overlap);
@@ -173,7 +199,7 @@ CalledHaplotypes GermlineGenotyingEngine::assign_genotype_likelihoods(pRHLikelih
         }
     }
 
-    if (!_args->do_not_run_physical_phasing) {
+    if (!_args->do_not_run_physical_phasing && ploidy == 2) {
         VariantVector phasing_vc = AssemblyBasedCallerUtils::phase_calls(return_calls, called_haplotypes);
         return {phasing_vc, called_haplotypes};
     }
@@ -194,7 +220,7 @@ VariantVector GermlineGenotyingEngine::call_non_active_site(pHaplotype ref_h, pR
 
     int32_t ploidy = _ploidy_model->sample_ploidy(0);
     int64_t padding = _args->assembly_region_padding;
-    int64_t chr_len = _header->target_len[original->get_tid()];
+    int64_t chr_len = static_cast<int64_t>(sam_hdr_tid2len(_header, original->get_tid()));
 
     VariantVector left_result{}, middle_result{}, right_result{};
 
@@ -397,7 +423,7 @@ pGenotypesContext GermlineGenotyingEngine::calculate_gls_for_this_event(pRALikel
 pGenotypePriorCalculator GermlineGenotyingEngine::resolve_genotype_prior_calculator(pHCArgs args)
 {
     if (nullptr == args->dragstr_params || args->dont_use_dragstr_priors) {
-        return GenotypePriorCalculator::assuming_hw(args->snp_heterozygosity, args->indel_heterozygosity);
+        return GenotypePriorCalculator::assuming_hw(std::log10(args->snp_heterozygosity), std::log10(args->indel_heterozygosity));
     }
     else {
         /*! @note: 暂未实现 */
@@ -534,6 +560,9 @@ void GermlineGenotyingEngine::record_deletions(pVariant vc, const AlleleVector& 
     uint32_t ref_len, alt_len;
     ref_len = vc->ref_allele()->length();
     for (pAllele allele : alleles) {
+        if (allele->is_reference() || allele->is_symbolic() || is_spanning_deletion(allele)) {
+            continue;
+        }
         alt_len = allele->length();
         // in a deletion
         if (ref_len > alt_len) {
@@ -664,20 +693,72 @@ Int32ToReadVectorMap GermlineGenotyingEngine::overlapping_filtered_reads(const I
     return sample_reads;
 }
 
-pVariant GermlineGenotyingEngine::remove_alt_alleles_if_too_many_genotypes(int32_t ploidy, const AlleleToHaplotypeVectorMap& allele_mapper,
-                                                                           pVariant merged_vc)
+pVariant GermlineGenotyingEngine::remove_alt_alleles_if_too_many_genotypes(int32_t max_alt_alleles_to_keep,
+                                                                           const AlleleToHaplotypeVectorMap& allele_mapper,
+                                                                           pVariant merged_vc, pMemoryPool pool)
 {
-    un_used(ploidy);
-    un_used(allele_mapper);
-    un_used(merged_vc);
-    // RovacaLogger::warn("too many alt allele at {}:{}-{}", merged_vc->get_tid(), merged_vc->get_start(), merged_vc->get_stop());
-    return nullptr;
+    if (max_alt_alleles_to_keep <= 0) {
+        return nullptr;
+    }
+    const AlleleVector& orig_alts = merged_vc->alt_alleles();
+    if (static_cast<int32_t>(orig_alts.size()) <= max_alt_alleles_to_keep) {
+        return merged_vc;
+    }
+
+    struct ScoredAlt
+    {
+        pAllele allele;
+        double best_score;
+        size_t hap_count;
+        size_t orig_idx;
+    };
+    std::vector<ScoredAlt> scored;
+    scored.reserve(orig_alts.size());
+    for (size_t idx = 0; idx < orig_alts.size(); ++idx) {
+        pAllele alt = orig_alts[idx];
+        double best_score = NEGATIVE_INFINITY;
+        size_t hap_count = 0;
+        auto it = allele_mapper.find(alt);
+        if (it != allele_mapper.end()) {
+            hap_count = it->second.size();
+            for (pHaplotype h : it->second) {
+                if (h) {
+                    best_score = std::max(best_score, h->score());
+                }
+            }
+        }
+        scored.push_back({alt, best_score, hap_count, idx});
+    }
+
+    std::sort(scored.begin(), scored.end(), [](const ScoredAlt& a, const ScoredAlt& b) {
+        if (a.best_score != b.best_score) return a.best_score > b.best_score;
+        if (a.hap_count != b.hap_count) return a.hap_count > b.hap_count;
+        return a.orig_idx < b.orig_idx;
+    });
+    scored.resize(static_cast<size_t>(max_alt_alleles_to_keep));
+    std::sort(scored.begin(), scored.end(), [](const ScoredAlt& a, const ScoredAlt& b) { return a.orig_idx < b.orig_idx; });
+
+    AlleleVector kept_alleles(pool);
+    kept_alleles.reserve(static_cast<size_t>(max_alt_alleles_to_keep) + 1U);
+    kept_alleles.push_back(merged_vc->ref_allele());
+    for (const auto& item : scored) {
+        kept_alleles.push_back(item.allele);
+    }
+
+    pVariant pruned_vc = Variant::create(pool);
+    pruned_vc->set_tid(merged_vc->get_tid());
+    pruned_vc->set_start(merged_vc->get_start());
+    pruned_vc->set_stop(merged_vc->get_stop());
+    pruned_vc->set_alleles(kept_alleles);
+    pruned_vc->set_source_id(merged_vc->source_id());
+    return pruned_vc;
 }
 
 void GermlineGenotyingEngine::init_engine()
 {
     _annotator_engine = new VariantAnnotatorEngine{_args->reference_confidence_mode == ReferenceConfidenceMode::GVCF};
-    _prior_calculator = GenotypePriorCalculator::assuming_hw(_args->snp_heterozygosity, _args->indel_heterozygosity);
+    _prior_calculator =
+        GenotypePriorCalculator::assuming_hw(std::log10(_args->snp_heterozygosity), std::log10(_args->indel_heterozygosity));
     _genotyping_model = new IndependentSampleGenotypesModel{};
     _allele_frequency_calculator = AlleleFrequencyCalculator::make_calculator(
         _args->sample_ploidy, _args->snp_heterozygosity, _args->indel_heterozygosity, _args->heterozygosity_standard_deviation);

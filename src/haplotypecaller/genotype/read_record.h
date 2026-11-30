@@ -12,14 +12,14 @@ typedef struct hc_apply_one_read_t hc_apply_one_read, *p_hc_apply_one_read;
 namespace rovaca
 {
 
-static constexpr int32_t s_cannot_compute_adaptor_boundary = INT32_MIN;
+static constexpr int64_t s_cannot_compute_adaptor_boundary = INT64_MIN;
 
 typedef struct RealignedResult
 {
     pCigar realigned_cigar{nullptr};
     int64_t new_start{INVALID_INT};
     int64_t new_stop{INVALID_INT};
-    int32_t _new_adaptor_bounder{INVALID_INT};
+    int64_t _new_adaptor_bounder{INVALID_INT};
 } RealignedResult, *pRealignedResult;
 
 class ReadRecord : public InterfaceLocatable
@@ -32,7 +32,7 @@ private:
     p_hc_apply_one_read _assemble_bam{nullptr};
     int64_t _start{INVALID_INT}, _stop{INVALID_INT}, _soft_start{INVALID_INT}, _soft_stop{INVALID_INT};
     int32_t _consumes_query{INVALID_INT}, _consumes_reference{INVALID_INT};
-    int32_t _adaptor_bounder{INVALID_INT};
+    int64_t _adaptor_bounder{INVALID_INT};
     int32_t _sample_index : 31;
     int32_t _is_native : 1;
     pInformativeSet _informative_set{nullptr};
@@ -103,7 +103,7 @@ public:
     void gap_conts(pBases base) const;
 
     /*! @brief 获取当前 reads 的 adaptor_bounder */
-    int32_t get_adaptor_bounder();
+    int64_t get_adaptor_bounder();
 
     pInformativeSet get_informative_set() const { return _informative_set; }
     void set_informative_set(pInformativeSet is) { _informative_set = is; }
@@ -167,7 +167,7 @@ private:
 
     /*! @brief 根据read和其mate的比对信息判断是否可以去除read中的适配器序列 */
     bool has_well_defined_fragment_size() const;
-    int32_t get_adaptor_boundary(int);
+    int64_t get_adaptor_boundary(int);
 };
 
 }  // namespace rovaca
@@ -189,8 +189,9 @@ struct less<rovaca::pReadRecord>
         if (l->is_reverse_strand() != r->is_reverse_strand()) {
             return !l->is_reverse_strand();
         }
-        if (strcmp(l->qname(), r->qname()) != 0) {
-            return strcmp(l->qname(), r->qname());
+        int qname_cmp = strcmp(l->qname(), r->qname());
+        if (qname_cmp != 0) {
+            return qname_cmp < 0;
         }
         if (l->flag() != r->flag()) {
             return l->flag() < r->flag();

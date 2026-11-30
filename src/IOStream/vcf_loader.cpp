@@ -53,7 +53,7 @@ bool VcfLoader::VcfPool::pop(bcf1_t** b)
     return true;
 }
 
-void VcfLoader::initialization(const std::string& vcf_db, htsThreadPool* tp, contig_info_t* info)
+void VcfLoader::initialization(const std::string& vcf_db, __attribute__((unused)) htsThreadPool* tp, contig_info_t* info)
 {
     fd_ = bcf_open(vcf_db.c_str(), "r");
     if (nullptr == fd_) {
@@ -61,26 +61,16 @@ void VcfLoader::initialization(const std::string& vcf_db, htsThreadPool* tp, con
         exit(-1);
     }
 
-    // hts_set_thread_pool(fd_, tp);
-
     hdr_ = bcf_hdr_read(fd_);
     if (nullptr == hdr_) {
         RovacaLogger::error("read dbsnp header error.");
         exit(-1);
     }
 
-    // Check contig matching status
-    for (int32_t id{0}; id < hdr_->n[BCF_DT_CTG]; ++id) {
-        if (0 != strcmp(info->key.at(id).c_str(), hdr_->id[BCF_DT_CTG][id].key)) {
-            RovacaLogger::error("dbsnp contigs not matching fasta.");
-            exit(-1);
-        }
-    }
-
-    const std::string idx_name = vcf_db + ".tbi";
-    tbx_ = tbx_index_load(idx_name.c_str());
+    // Load either .tbi or .csi tabix index automatically
+    tbx_ = tbx_index_load2(vcf_db.c_str(), nullptr);
     if (nullptr == tbx_) {
-        RovacaLogger::error("open dbsnp index error: {}.", idx_name);
+        RovacaLogger::error("open dbsnp index (.tbi/.csi) error for: {}.", vcf_db);
         exit(-1);
     }
 
@@ -88,26 +78,54 @@ void VcfLoader::initialization(const std::string& vcf_db, htsThreadPool* tp, con
 
     ks_resize(&cache_line_, s_init_capacity);
 
-    seqnames_ = bcf_hdr_seqnames(hdr_, &n_seqname_);
-
+    seqnames_ = tbx_seqnames(tbx_, &n_seqname_);
     for (int32_t i{0}; i < n_seqname_; ++i) {
         seqnames_set_.insert(std::string(seqnames_[i]));
+    }
+
+    if (info != nullptr && !seqnames_set_.empty()) {
+        bool any_overlap = false;
+        for (const auto& k : info->key) {
+            if (seqnames_set_.count(k)) {
+                any_overlap = true;
+                break;
+            }
+        }
+        if (!any_overlap) {
+            RovacaLogger::warn("dbsnp file {} has no overlapping contig names with reference fasta", vcf_db);
+        }
     }
 }
 
 void VcfLoader::terminalization()
 {
-    free(seqnames_);
+    if (seqnames_) {
+        free(seqnames_);
+        seqnames_ = nullptr;
+    }
     pool_.terminalization();
     ks_free(&cache_line_);
-    tbx_destroy(tbx_);
-    bcf_hdr_destroy(hdr_);
-    bcf_close(fd_);
+    if (tbx_) {
+        tbx_destroy(tbx_);
+        tbx_ = nullptr;
+    }
+    if (hdr_) {
+        bcf_hdr_destroy(hdr_);
+        hdr_ = nullptr;
+    }
+    if (fd_) {
+        bcf_close(fd_);
+        fd_ = nullptr;
+    }
 }
 
 std::vector<bcf1_t*> VcfLoader::load_vcf(const char* chr, p_bed_intervals bed)
 {
-    if (!seqnames_set_.count(chr)) {
+    if (!chr || !seqnames_set_.count(chr)) {
+        return {};
+    }
+    const int tbx_tid = tbx_name2id(tbx_, chr);
+    if (tbx_tid < 0) {
         return {};
     }
 
@@ -119,15 +137,9 @@ std::vector<bcf1_t*> VcfLoader::load_vcf(const char* chr, p_bed_intervals bed)
     hts_itr_t* itr = nullptr;
 
     for (int i{0}; i < (nullptr == bed ? 1 : bed->n); ++i) {
-        itr = (nullptr == bed ? tbx_itr_querys(tbx_, chr) : tbx_itr_queryi(tbx_, bcf_hdr_name2id(hdr_, chr), bed->start[i], bed->end[i]));
+        itr = (nullptr == bed ? tbx_itr_querys(tbx_, chr) : tbx_itr_queryi(tbx_, tbx_tid, bed->start[i], bed->end[i]));
         if (nullptr == itr) {
-            RovacaLogger::error("query dbsnp error: {}th {}:{}-{}", i, chr, bed->start[i], bed->start[0]);
-            exit(-1);
-        }
-
-        if (ret < -1) {
-            RovacaLogger::error("error reading DB file: {}", chr);
-            exit(-1);
+            continue;
         }
 
         while ((ret = tbx_itr_next(fd_, tbx_, itr, &cache_line_)) >= 0) {
@@ -136,12 +148,17 @@ std::vector<bcf1_t*> VcfLoader::load_vcf(const char* chr, p_bed_intervals bed)
                 exit(-1);
             }
 
-            if ((ret = vcf_parse1(&cache_line_, hdr_, b)) < -1) {
+            if ((ret = vcf_parse1(&cache_line_, hdr_, b)) < 0) {
                 RovacaLogger::error("vcf_parse1 error: {}", chr);
                 exit(-1);
             }
 
             result.push_back(b);
+        }
+
+        if (ret < -1) {
+            RovacaLogger::error("error reading DB file: {}", chr);
+            exit(-1);
         }
 
         bcf_itr_destroy(itr);

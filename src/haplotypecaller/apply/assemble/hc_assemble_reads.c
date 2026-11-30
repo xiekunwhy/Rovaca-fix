@@ -135,10 +135,13 @@ static void hc_assemble_correct_overlapping_base_qualities(p_hc_apply apply)
     p_assemble_graph_hash_node node;
     uint32_t key;
     int len;
-    void* memcpy_fun = apply->read_graph.read_hash->equal_func;
+    void* old_memcpy_fun = apply->read_graph.read_hash->new_node_memcpy;
     apply->read_graph.read_hash->new_node_memcpy = hc_assemble_hash_new_node_memcpy;
     CDL_FOREACH_SAFE(apply->reads, read, tmp1, tmp2)
     {
+        if (read->read.core.flag & (BAM_FSECONDARY | BAM_FSUPPLEMENTARY)) {
+            continue;
+        }
         mate_start = read->read.core.mpos + 1;
         if (!PAIRED(&read->read) || MATE_UNMAPPED(&read->read) || mate_start == 0 || mate_start > read->pos_end) {
             continue;
@@ -155,7 +158,7 @@ static void hc_assemble_correct_overlapping_base_qualities(p_hc_apply apply)
         hc_assemble_utils_adjust_overlapping_paired_qual(same_read, read);
         assemble_graph_hash_remove_item_with_key(apply->read_graph.read_hash, same_read, key);
     }
-    apply->read_graph.read_hash->equal_func = memcpy_fun;
+    apply->read_graph.read_hash->new_node_memcpy = old_memcpy_fun;
     assemble_graph_hash_reset(apply->read_graph.read_hash);
 }
 

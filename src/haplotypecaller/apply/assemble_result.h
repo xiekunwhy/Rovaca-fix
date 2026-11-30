@@ -1,6 +1,7 @@
 #ifndef ASSEMBLE_RESULT_H
 #define ASSEMBLE_RESULT_H
 
+#include <memory>
 #include <memory_resource>
 #include <unordered_map>
 
@@ -25,7 +26,7 @@ public:
     AssembleRegion(bool active, rovaca::pSimpleInterval original, rovaca::pSimpleInterval padded);
     AssembleRegion(const AssembleRegion& one, pMemoryPool mem);
 
-    ~AssembleRegion() { resource->~memory_resource(); }
+    ~AssembleRegion() = default;
 };
 
 using pAssembleRegion = AssembleRegion*;
@@ -60,6 +61,7 @@ public:
     AssembleResult* trim_to(pAssembleRegion trimmedAssemblyRegion, const AssembleArgument& arguments, pMemoryPool resource);
 
 private:
+    std::unique_ptr<std::pmr::monotonic_buffer_resource> owned_pool_;
     pMemoryPool resource_;
     uint8_t* padded_ref_;
     pHaplotype refHaplotype_;

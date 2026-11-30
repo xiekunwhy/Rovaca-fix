@@ -107,18 +107,33 @@ Int64Uint32Pair ReadRecordUtils::get_read_index_for_reference_coordinate(pReadRe
 std::vector<std::string> ReadRecordUtils::get_samples_from_header(const std::vector<bam_hdr_t *> &headers)
 {
     std::vector<std::string> samples;
+    std::vector<std::string> id_fallbacks;
+    kstring_t value{0, 0, nullptr};
     for (const auto &h : headers) {
-        std::string sample_name{"sample"};
-        kstring_t value{0, 0, nullptr};
-        if (sam_hdr_find_tag_pos(h, "RG", 0, "SM", &value) == 0 && value.l > 0) {
-            sample_name.assign(value.s, value.l);
+        if (!h) continue;
+        const int rg_count = sam_hdr_count_lines(h, "RG");
+        for (int i = 0; i < rg_count; ++i) {
+            if (sam_hdr_find_tag_pos(h, "RG", i, "SM", &value) == 0 && value.l > 0) {
+                std::string sm(value.s, value.l);
+                if (std::find(samples.begin(), samples.end(), sm) == samples.end()) {
+                    samples.push_back(std::move(sm));
+                }
+            }
+            else if (sam_hdr_find_tag_pos(h, "RG", i, "ID", &value) == 0 && value.l > 0) {
+                std::string id(value.s, value.l);
+                if (std::find(id_fallbacks.begin(), id_fallbacks.end(), id) == id_fallbacks.end()) {
+                    id_fallbacks.push_back(std::move(id));
+                }
+            }
         }
-        else if (sam_hdr_find_tag_pos(h, "RG", 0, "ID", &value) == 0 && value.l > 0) {
-            sample_name.assign(value.s, value.l);
+    }
+    ks_free(&value);
+    if (samples.empty()) {
+        if (!id_fallbacks.empty()) {
+            samples.push_back(std::move(id_fallbacks.front()));
         }
-        ks_free(&value);
-        if (std::find(samples.begin(), samples.end(), sample_name) == samples.end()) {
-            samples.push_back(std::move(sample_name));
+        else {
+            samples.emplace_back("sample");
         }
     }
     return samples;

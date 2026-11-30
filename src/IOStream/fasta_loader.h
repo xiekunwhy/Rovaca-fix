@@ -22,9 +22,9 @@ public:
 
     std::vector<char*> fetch_target_seq(const char* chr_name, const hts_pos_t* start, const hts_pos_t* end, int n);
 
-    char* fetch_target_seq(const char* chr_name, int p_beg_i, int p_end_i);
+    char* fetch_target_seq(const char* chr_name, hts_pos_t p_beg_i, hts_pos_t p_end_i);
 
-    char* fetch_target_seq(int tid, int p_beg_i, int p_end_i);
+    char* fetch_target_seq(int tid, hts_pos_t p_beg_i, hts_pos_t p_end_i);
 
     char* fetch_chr_seq(const char* chr_name);
 

@@ -128,22 +128,22 @@ private:
     std::string pcr_indel_model_;
     std::string reference_confidence_mode_;
     std::string recal_table_;
-    int32_t interval_padding_;
-    int32_t max_reads_depth_;
-    int32_t base_quality_score_threshold_;
-    int32_t run_pool_size_;
-    int32_t stream_pool_size_;
-    std::vector<int32_t> gq_bands_;
-    bool create_output_index_;
-    bool create_output_md5_;
-    bool inspect_reads_;
-    bool old_pairhmm_engine_;
-    int32_t compression_level_;
-    std::string dnsnp_file_;
-    int32_t dbsnp_prefetch_size_;
+    int32_t interval_padding_{DEFAULT_INTERVAL_PADDING};
+    int32_t max_reads_depth_{DEFAULT_MAX_READS_DEPTH};
+    int32_t base_quality_score_threshold_{DEFAULT_BASE_QUALITY_SCORE_THRESHOLD};
+    int32_t run_pool_size_{DEFAULT_RUNPOOL_SIZE};
+    int32_t stream_pool_size_{DEFAULT_IOSTREAM_POOL_SIZE};
+    std::vector<int32_t> gq_bands_{};
+    bool create_output_index_{true};
+    bool create_output_md5_{false};
+    bool inspect_reads_{false};
+    bool old_pairhmm_engine_{false};
+    int32_t compression_level_{6};
+    std::string dnsnp_file_{};
+    int32_t dbsnp_prefetch_size_{DEFAULT_DBSNP_PREFETCH_SIZE};
     bool writetmp_{true};
-    int32_t ploidy_;
-    int32_t min_mapping_quality_;
+    int32_t ploidy_{2};
+    int32_t min_mapping_quality_{20};
     std::string sample_name_{};
     double snp_heterozygosity_{0.001};
     double indel_heterozygosity_{0.000125};
@@ -201,7 +201,7 @@ private:
 // clang-format off
 inline RovacaToolArgs::RovacaToolArgs(int argc, char* argv[])
 {
-    tool_name_ = argv[1];
+    tool_name_ = argc >= 2 ? argv[1] : "";
     main_version_ = MAIN_VERSION;
     po::options_description haplotypecaller("HaplotypeCaller options");
     po::options_description bqsr("BQSR options");
@@ -331,7 +331,31 @@ inline bool RovacaToolArgs::valid_check()
     }
     CHECK_FILE_EXIST(reference_file_);
     CHECK_FILE_READALBE(reference_file_);
+    if (!bed_file_.empty()) {
+        CHECK_FILE_EXIST(bed_file_);
+        CHECK_FILE_READALBE(bed_file_);
+    }
+    if (!dnsnp_file_.empty()) {
+        CHECK_FILE_EXIST(dnsnp_file_);
+        CHECK_FILE_READALBE(dnsnp_file_);
+    }
+    if (!recal_table_.empty()) {
+        CHECK_FILE_EXIST(recal_table_);
+        CHECK_FILE_READALBE(recal_table_);
+    }
     CHECK_FILE_WRITEABLE(out_file_.c_str());
+    if (!s_str2pcr.count(pcr_indel_model_)) {
+        RovacaLogger::error("invalid --pcr-indel-model '{}'; expected one of {{NONE, HOSTILE, CONSERVATIVE, AGGRESSIVE}}",
+                            pcr_indel_model_);
+        exit(EXIT_FAILURE);
+    }
+    if (!s_str2erc.count(reference_confidence_mode_) || s_str2erc.at(reference_confidence_mode_) == ReferenceConfidenceMode::BP_RESOLUTION) {
+        RovacaLogger::error("invalid --emit-ref-confidence '{}'; expected one of {{NONE, GVCF}}", reference_confidence_mode_);
+        exit(EXIT_FAILURE);
+    }
+    for (int32_t b : gq_bands_) {
+        valid_range(GVCF_GQ_BANDS_LONGNAME, b, {1, 100});
+    }
     if (!(snp_heterozygosity_ > 0.0 && snp_heterozygosity_ < 1.0) ||
         !(indel_heterozygosity_ > 0.0 && indel_heterozygosity_ < 1.0)) {
         RovacaLogger::error("--heterozygosity and --indel-heterozygosity must be in (0, 1)");

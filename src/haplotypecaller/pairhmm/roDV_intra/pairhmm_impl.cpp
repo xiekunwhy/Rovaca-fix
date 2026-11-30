@@ -68,7 +68,8 @@ inline void PairHMMComputer<Traits>::initialize_vectors(
         shift_out_y[s] = init_y;
     }
     
-    // 初始化概率数组（强制转换为 MainType*）
+    // 初始化概率数组（全部置零，防止末尾未满 stripe 的空余 SIMD 通道读取未初始化栈数据）
+    const uint32_t total_lanes = ((rows + simd_width - 1) / simd_width) * simd_width;
     auto* ptr_p_mm = reinterpret_cast<MainType*>(pa.p_mm_arr);
     auto* ptr_p_gapm = reinterpret_cast<MainType*>(pa.p_gapm_arr);
     auto* ptr_p_mx = reinterpret_cast<MainType*>(pa.p_mx_arr);
@@ -76,13 +77,16 @@ inline void PairHMMComputer<Traits>::initialize_vectors(
     auto* ptr_p_my = reinterpret_cast<MainType*>(pa.p_my_arr);
     auto* ptr_p_yy = reinterpret_cast<MainType*>(pa.p_yy_arr);
     auto* ptr_distm1d = reinterpret_cast<MainType*>(distm1d);
-    
-    ptr_p_mm[0] = zero;
-    ptr_p_gapm[0] = zero;
-    ptr_p_mx[0] = zero;
-    ptr_p_xx[0] = zero;
-    ptr_p_my[0] = zero;
-    ptr_p_yy[0] = zero;
+
+    for (uint32_t idx = 0; idx < total_lanes; ++idx) {
+        ptr_p_mm[idx] = zero;
+        ptr_p_gapm[idx] = zero;
+        ptr_p_mx[idx] = zero;
+        ptr_p_xx[idx] = zero;
+        ptr_p_my[idx] = zero;
+        ptr_p_yy[idx] = zero;
+        ptr_distm1d[idx] = zero;
+    }
     
     // 填充质量分数转概率
     for (uint32_t r = 1; r < rows; r++) {
@@ -190,7 +194,7 @@ inline void PairHMMComputer<Traits>::init_masks_for_row(
     if (likely(num_rows_to_process == simd_width)) {
         // 展开循环以优化性能
         for (uint32_t ri = 0; ri < simd_width; ++ri) {
-            rs_arr[ri] = ConvertChar::k_conversion_table[dest[ri] - 'A'];
+            rs_arr[ri] = ConvertChar::get(dest[ri]);
         }
     } else {
         for (uint32_t ri = 0; ri < num_rows_to_process; ++ri) {

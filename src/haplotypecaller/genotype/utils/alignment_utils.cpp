@@ -571,6 +571,11 @@ void AlignmentUtils::create_read_aligned_to_ref(pReadRecord original_read, pHapl
     pReadRecord read_minus_soft_clips = rc.hard_clip_soft_clipped_bases();
     int32_t soft_clipped_bases = original_read->seq_length() - read_minus_soft_clips->seq_length();
 
+    if (haplotype->length() >= static_cast<uint32_t>(sw->max_seq_len) ||
+        read_minus_soft_clips->seq_length() >= static_cast<int32_t>(sw->max_seq_len)) {
+        return;
+    }
+
     sw->len1 = (int16_t)haplotype->length();
     memcpy(sw->seq1, haplotype->get_display_string()->data, sw->len1);
     sw->len2 = (int16_t)read_minus_soft_clips->seq_length();

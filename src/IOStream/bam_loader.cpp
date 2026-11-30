@@ -61,6 +61,10 @@ BamLoader::BamLoader(const char* bam_path, const htsThreadPool* pool, bool force
 
 BamLoader::~BamLoader()
 {
+    for (auto& item : reads_cache) {
+        if (item.first) read_pool.deallocate(item.first);
+    }
+    reads_cache.clear();
     for (int i = 0; i < nfiles; i++) {
         if (bam_index[i]) hts_idx_destroy(bam_index[i]);
         if (bam_header[i]) bam_hdr_destroy(bam_header[i]);
@@ -110,8 +114,8 @@ bam1_t* BamLoader::get_next_read(int& min_index)
         process_load();
         if (nfiles > 1)
             std::sort(reads_cache.begin(), reads_cache.end(), [](const auto& a, const auto& b) {
-                uint64_t pos_a = (uint64_t)((a.first->core.pos + 1) << 1) | bam_is_rev(a.first);
-                uint64_t pos_b = (uint64_t)((b.first->core.pos + 1) << 1) | bam_is_rev(b.first);
+                uint64_t pos_a = (static_cast<uint64_t>(a.first->core.pos + 1) << 1) | bam_is_rev(a.first);
+                uint64_t pos_b = (static_cast<uint64_t>(b.first->core.pos + 1) << 1) | bam_is_rev(b.first);
                 return std::tie(a.first->core.tid, pos_a, a.second) < std::tie(b.first->core.tid, pos_b, b.second);
             });
     }
@@ -120,7 +124,8 @@ bam1_t* BamLoader::get_next_read(int& min_index)
         auto ret = reads_cache.front().first;
         min_index = reads_cache.front().second;
         auto next_itr = std::next(reads_cache.begin());
-        if (next_itr != reads_cache.end() && next_itr->first->core.pos == ret->core.pos && next_itr->second == min_index) {
+        if (next_itr != reads_cache.end() && next_itr->first->core.tid == ret->core.tid &&
+            next_itr->first->core.pos == ret->core.pos && next_itr->second == min_index) {
             go_on_pop = true;
         }
         reads_cache.erase(reads_cache.begin());
@@ -131,28 +136,34 @@ bam1_t* BamLoader::get_next_read(int& min_index)
 
 void BamLoader::process_load()
 {
+    bool any_active = false;
     for (int i = 0; i < nfiles; i++) {
-        all_finished = true;
         if (multi_reg && (bam_itr[i] == NULL || bam_itr[i]->finished)) {
             continue;
         }
+        if (specified_target && bam_itr[i] == NULL) {
+            continue;
+        }
         auto read = read_pool.allocate();
+        bool file_eof = true;
         if (multi_reg) {
-            all_finished = (hts_itr_multi_next(bam_fp[i], bam_itr[i], read) < 0);
+            file_eof = (hts_itr_multi_next(bam_fp[i], bam_itr[i], read) < 0);
         }
         else if (specified_target) {
-            all_finished = (sam_itr_next(bam_fp[i], bam_itr[i], read) < 0);
+            file_eof = (sam_itr_next(bam_fp[i], bam_itr[i], read) < 0);
         }
         else {
-            all_finished = (sam_read1(bam_fp[i], bam_header[i], read) < 0);
+            file_eof = (sam_read1(bam_fp[i], bam_header[i], read) < 0);
         }
-        if (read != nullptr && !all_finished) {
+        if (read != nullptr && !file_eof) {
             reads_cache.emplace_back(std::make_pair(read, i));
+            any_active = true;
         }
-        else {
+        else if (read != nullptr) {
             read_pool.deallocate(read);
         }
     }
+    all_finished = !any_active;
 }
 const std::vector<bam_hdr_t*>& BamLoader::get_sam_hdr() { return bam_header; }
 void BamLoader::read_recovery(bam1_t* it) { read_pool.deallocate(it); }

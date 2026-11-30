@@ -123,11 +123,11 @@ void Genotype::genotype2bcf(bcf_hdr_t* vcf_header, bcf1_t* rec, const std::pmr::
         }
         for (size_t i = 0; i < ploidy; ++i) {
             if (all_no_call) {
-                gt[i] = _phased ? 1 : 0;
+                gt[i] = (_phased && i > 0) ? 1 : 0;
             }
             else {
                 int32_t idx = mm.at(_alleles.at(i));
-                gt[i] = _phased ? bcf_gt_phased(idx) : bcf_gt_unphased(idx);
+                gt[i] = (_phased && i > 0) ? bcf_gt_phased(idx) : bcf_gt_unphased(idx);
             }
         }
         ret = bcf_update_genotypes(vcf_header, rec, gt, int32_t(bcf_hdr_nsamples(vcf_header) * ploidy));

@@ -14,6 +14,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "BlockingQueue.h"
@@ -38,6 +39,7 @@ private:
     bool use_origin_base_quals;
     uint8_t* static_quantized_mapping;
     std::vector<std::string> read_groups_;
+    std::unordered_map<std::string, std::string> rg_id_to_pu_;
     std::unique_ptr<RecalArguments> recal_arguments_;
     std::unique_ptr<QuantizationInfo> quantization_info_;
     std::unique_ptr<RecalibrationTables> recalibration_tables_;
@@ -47,7 +49,8 @@ private:
     RingMemPool<bam1_t>* mem_;
 
 public:
-    BQSRReadTransformer(const std::vector<std::string>& read_groups, const std::string& recal_table_file, RingMemPool<bam1_t>* mem);
+    BQSRReadTransformer(const std::vector<std::string>& read_groups, const std::string& recal_table_file, RingMemPool<bam1_t>* mem,
+                        const std::unordered_map<std::string, std::string>& rg_id_to_pu = {});
     ~BQSRReadTransformer();
     void apply(bam1_t* read);
     void load_report(const std::string& recal_table_file);
@@ -57,7 +60,7 @@ public:
 private:
     void compute_covariates(bam1_t* read, ReadCovariates* target_covariates);
     double hierarchical_bayesian_quality_estimate(double epsilon, const RecalDatum& empiricalQualRG, const RecalDatum& empiricalQualQS,
-                                                  const RecalDatum& empirical_qual_cycle, const RecalDatum& empirical_qual_context);
+                                                  const RecalDatum* empirical_qual_context, const RecalDatum* empirical_qual_cycle);
     void initialize_argument_table(const BQSRReport& report);
     void initialize_quantization_table(const BQSRReport& report);
     void initialize_standard_covariate_list();

@@ -85,11 +85,12 @@ repair_cigar:
     // leading deletion removed by cigar trimming shift the alignment start to the right
     trimmedLeadingDeletions = altSeq->st->leadingDeletionBasesRemoved;
     // trailing deletions should be kept in order to left-align
-    trimmedTrailingDeletions = altSeq->st->trailingDeletionBasesRemoved;
+    trimmedTrailingDeletions = altSeq->st->trailingDeletionBasesRemoved + altSeq->st->trailingDeletionBasesRemovedInMake;
 
     if (trimmedTrailingDeletions > 0) {
         altSeq->st->cigar_back[altSeq->st->cigar_back_len] =
             hc_assemble_utils_get_new_cigar(WORKER_SIGAR_STATUS_DELETION, trimmedTrailingDeletions);
+        altSeq->st->cigar_back_len += 1;
     }
 
     hc_assemle_cigar_cacl_left_align_indels(altSeq, trimmedLeadingDeletions, apply);
@@ -98,7 +99,7 @@ repair_cigar:
     // trailing deletions removed when trimming have already been restored for left-alignment, but left-alingment may have removed them
     // again.
     int totalLeadingDeletionsRemoved = trimmedLeadingDeletions + altSeq->st->leadingDeletionBasesRemoved;
-    int totalTrailingDeletionsRemoved = altSeq->st->trailingDeletionBasesRemoved;
+    int totalTrailingDeletionsRemoved = altSeq->st->trailingDeletionBasesRemoved + altSeq->st->trailingDeletionBasesRemovedInMake;
 
     if (totalLeadingDeletionsRemoved == 0 && totalTrailingDeletionsRemoved == 0) {
         memcpy(altSeq->st->cigar, altSeq->st->cigar_back, altSeq->st->cigar_back_len * sizeof(uint32_t));
@@ -108,10 +109,11 @@ repair_cigar:
     else {
         altSeq->st->cigar_len = 0;
         if (totalLeadingDeletionsRemoved > 0) {
-            altSeq->st->cigar[0] = hc_assemble_utils_get_new_cigar(WORKER_SIGAR_STATUS_DELETION, totalLeadingDeletionsRemoved);
-            altSeq->st->cigar_len = 1;
+            altSeq->st->cigar[altSeq->st->cigar_len] =
+                hc_assemble_utils_get_new_cigar(WORKER_SIGAR_STATUS_DELETION, totalLeadingDeletionsRemoved);
+            altSeq->st->cigar_len += 1;
         }
-        memcpy(&altSeq->st->cigar[1], altSeq->st->cigar_back, altSeq->st->cigar_back_len * sizeof(uint32_t));
+        memcpy(&altSeq->st->cigar[altSeq->st->cigar_len], altSeq->st->cigar_back, altSeq->st->cigar_back_len * sizeof(uint32_t));
         altSeq->st->cigar_len += altSeq->st->cigar_back_len;
         if (totalTrailingDeletionsRemoved > 0) {
             altSeq->st->cigar[altSeq->st->cigar_len] =
@@ -144,10 +146,10 @@ repair_cigar:
  */
 static void hc_assemle_cigar_cacl_left_align_indels(p_assemble_haplotype haplot, int readStart, p_hc_apply apply)
 {
-    int latest_indel, refLength, newMatchOnLeftDueToTrimming, remainingBasesOnLeft;
+    int latest_indel, refLength = 0, newMatchOnLeftDueToTrimming, remainingBasesOnLeft;
     uint32_t* resultRightToLeft = haplot->st->cigar;
     uint32_t* resultRightToLeftLen = &haplot->st->cigar_len;
-    uint32_t n = 0;
+    int32_t n = 0;
     *resultRightToLeftLen = 0;
 
     // we need reference bases from the start of the read to the rightmost indel
@@ -155,74 +157,98 @@ static void hc_assemle_cigar_cacl_left_align_indels(p_assemble_haplotype haplot,
     if (latest_indel == -1) {
         haplot->st->leadingDeletionBasesRemoved = 0;
         haplot->st->trailingDeletionBasesRemoved = 0;
+        haplot->st->trailingDeletionBasesRemovedInMake = 0;
         return;
     }
     int r =
         hc_assemle_cigar_cacl_cigar_get_part_ref_length(haplot->st->cigar_back, latest_indel + 1, haplot->st->cigar_back_len, &refLength);
-    if (readStart + r <= (int)apply->ref_len) {
+    if (readStart < 0 || readStart + r > (int)apply->read_thread_graph->origin_ref_len ||
+        readStart + refLength > (int)apply->read_thread_graph->origin_ref_len) {
+        haplot->st->leadingDeletionBasesRemoved = 0;
+        haplot->st->trailingDeletionBasesRemoved = 0;
+        haplot->st->trailingDeletionBasesRemovedInMake = 0;
         return;
+    }
+
+    int readLength = (int)haplot->st->seq_len - (int)(strlen(HC_ASSEMBLE_SW_PAD_STRING) * 2);
+    if (readLength < 0) {
+        haplot->st->leadingDeletionBasesRemoved = 0;
+        haplot->st->trailingDeletionBasesRemoved = 0;
+        haplot->st->trailingDeletionBasesRemovedInMake = 0;
+        return;
+    }
+
+    // Ensure graph->ref points to padded origin_ref buffer used by normalize_alleles helpers
+    if (apply->read_graph.dijkstra_path_finder.ref != apply->sw_avx->seq1) {
+        sprintf((char*)apply->sw_avx->seq1, "%s%.*s%s", HC_ASSEMBLE_SW_PAD_STRING, apply->read_thread_graph->origin_ref_len,
+                apply->read_thread_graph->origin_ref, HC_ASSEMBLE_SW_PAD_STRING);
+        apply->read_graph.dijkstra_path_finder.ref = apply->sw_avx->seq1;
     }
 
     // at this point, we are one base past the end of the read.  Now we traverse the cigar from right to left
     haplot->st->refIndelRange.from = readStart + refLength;
     haplot->st->refIndelRange.to = readStart + refLength;
-    haplot->st->readIndelRange.from = haplot->st->seq_len - strlen(HC_ASSEMBLE_SW_PAD_STRING) * 2;
-    haplot->st->readIndelRange.to = haplot->st->seq_len - strlen(HC_ASSEMBLE_SW_PAD_STRING) * 2;
+    haplot->st->readIndelRange.from = readLength;
+    haplot->st->readIndelRange.to = readLength;
 
-    for (n = haplot->st->cigar_back_len - 1; n != 0; n--) {
+    for (n = (int32_t)haplot->st->cigar_back_len - 1; n >= 0; n--) {
         uint32_t element = haplot->st->cigar_back[n];
         uint32_t element_op = bam_cigar_op(element);
         uint32_t element_opl = bam_cigar_oplen(element);
 
         // if it's an indel, just accumulate the read and ref bases consumed.  We won't shift the indel until we hit an alignment
         // block or the read start.
-        if (hc_assemle_cigar_cacl_is_indel(element)) {
+        if (hc_assemle_cigar_cacl_is_indel(element_op)) {
             hc_assemle_cigar_cacl_range_shift_start_left(&haplot->st->refIndelRange, hc_assemle_cigar_cacl_length_on_reference(element));
             hc_assemle_cigar_cacl_range_shift_start_left(&haplot->st->readIndelRange, hc_assemle_cigar_cacl_length_on_read(element));
         }
         else if (hc_assemle_cigar_cacl_range_size(&haplot->st->refIndelRange) == 0 &&
                  hc_assemle_cigar_cacl_range_size(&haplot->st->readIndelRange) == 0) {
             // no indel, just add the cigar element to the result
-            resultRightToLeft[*resultRightToLeftLen] = element;
-            *resultRightToLeftLen += 1;
+            if (element_opl > 0 && *resultRightToLeftLen < ASSEMBLE_GRAPH_MAX_SEQ_LEN - 1) {
+                resultRightToLeft[*resultRightToLeftLen] = element;
+                *resultRightToLeftLen += 1;
+            }
             hc_assemle_cigar_cacl_range_shift_left(&haplot->st->refIndelRange, hc_assemle_cigar_cacl_length_on_reference(element));
             hc_assemle_cigar_cacl_range_shift_left(&haplot->st->readIndelRange, hc_assemle_cigar_cacl_length_on_read(element));
         }
         else {
             // there's an indel that we need to left-align
             // we can left-align into match cigar elements but not into clips
-            int maxShift = hc_assemle_cigar_cacl_is_alignment(element) ? bam_cigar_oplen(element) : 0;
+            int maxShift = hc_assemle_cigar_cacl_is_alignment(element) ? (int)bam_cigar_oplen(element) : 0;
 
             hc_assemle_cigar_cacl_normalize_alleles(haplot, &apply->read_graph.dijkstra_path_finder, maxShift);
 
-            // Pair<Integer, Integer> shifts = hc_assemle_cigar_cacl_normalize_alleles(Arrays.asList(ref, read),
-            // Arrays.asList(refIndelRange, readIndelRange), maxShift, true);
-            //  startShift, endShift
-
             // account for new match alignments on the right due to left-alignment
-            resultRightToLeft[*resultRightToLeftLen] = hc_assemble_utils_get_new_cigar(WORKER_SIGAR_STATUS_MATCH, haplot->st->end_shift);
-            *resultRightToLeftLen += 1;
+            if (haplot->st->end_shift > 0 && *resultRightToLeftLen < ASSEMBLE_GRAPH_MAX_SEQ_LEN - 1) {
+                resultRightToLeft[*resultRightToLeftLen] = hc_assemble_utils_get_new_cigar(WORKER_SIGAR_STATUS_MATCH, haplot->st->end_shift);
+                *resultRightToLeftLen += 1;
+            }
 
             // emit if we didn't go all the way to the start of an alignment block OR we have reached clips OR we have reached the start of
             // the cigar we may have actually shifted right to make the alleles parsimonious
             newMatchOnLeftDueToTrimming = haplot->st->start_shift < 0 ? -haplot->st->start_shift : 0;
-            remainingBasesOnLeft = haplot->st->start_shift < 0 ? element_opl : (element_opl - haplot->st->start_shift);
+            remainingBasesOnLeft = haplot->st->start_shift < 0 ? (int)element_opl : ((int)element_opl - haplot->st->start_shift);
 
             // some of this alignment block remains after left-alignment -- emit the indel
             if (n == 0 || haplot->st->start_shift < maxShift || !hc_assemle_cigar_cacl_is_alignment(element)) {
-                resultRightToLeft[*resultRightToLeftLen] = hc_assemble_utils_get_new_cigar(
-                    WORKER_SIGAR_STATUS_DELETION, hc_assemle_cigar_cacl_range_size(&haplot->st->refIndelRange));
-                *resultRightToLeftLen += 1;
-                resultRightToLeft[*resultRightToLeftLen] = hc_assemble_utils_get_new_cigar(
-                    WORKER_SIGAR_STATUS_INSERTION, hc_assemle_cigar_cacl_range_size(&haplot->st->readIndelRange));
-                *resultRightToLeftLen += 1;
+                int del_size = hc_assemle_cigar_cacl_range_size(&haplot->st->refIndelRange);
+                int ins_size = hc_assemle_cigar_cacl_range_size(&haplot->st->readIndelRange);
+                if (del_size > 0 && *resultRightToLeftLen < ASSEMBLE_GRAPH_MAX_SEQ_LEN - 1) {
+                    resultRightToLeft[*resultRightToLeftLen] =
+                        hc_assemble_utils_get_new_cigar(WORKER_SIGAR_STATUS_DELETION, del_size);
+                    *resultRightToLeftLen += 1;
+                }
+                if (ins_size > 0 && *resultRightToLeftLen < ASSEMBLE_GRAPH_MAX_SEQ_LEN - 1) {
+                    resultRightToLeft[*resultRightToLeftLen] =
+                        hc_assemble_utils_get_new_cigar(WORKER_SIGAR_STATUS_INSERTION, ins_size);
+                    *resultRightToLeftLen += 1;
+                }
 
                 // ref indel range is now empty and points to start of left-aligned indel
-                hc_assemle_cigar_cacl_range_shift_end_left(&haplot->st->refIndelRange,
-                                                           hc_assemle_cigar_cacl_range_size(&haplot->st->refIndelRange));
+                hc_assemle_cigar_cacl_range_shift_end_left(&haplot->st->refIndelRange, del_size);
                 // read indel range is now empty and points to start of left-aligned indel
-                hc_assemle_cigar_cacl_range_shift_end_left(&haplot->st->readIndelRange,
-                                                           hc_assemle_cigar_cacl_range_size(&haplot->st->readIndelRange));
+                hc_assemle_cigar_cacl_range_shift_end_left(&haplot->st->readIndelRange, ins_size);
 
                 hc_assemle_cigar_cacl_range_shift_left(
                     &haplot->st->refIndelRange, newMatchOnLeftDueToTrimming + (consumes_ref_bases(element_op) ? remainingBasesOnLeft : 0));
@@ -231,35 +257,45 @@ static void hc_assemle_cigar_cacl_left_align_indels(p_assemble_haplotype haplot,
                     newMatchOnLeftDueToTrimming + (consumes_read_bases(element_op) ? remainingBasesOnLeft : 0));
                 // now read and ref indel ranges are empty and point to end of element preceding this block
             }
-            resultRightToLeft[*resultRightToLeftLen] =
-                hc_assemble_utils_get_new_cigar(WORKER_SIGAR_STATUS_MATCH, newMatchOnLeftDueToTrimming);
-            *resultRightToLeftLen += 1;
-            resultRightToLeft[*resultRightToLeftLen] = hc_assemble_utils_get_new_cigar(element_opl, remainingBasesOnLeft);
-            *resultRightToLeftLen += 1;
+            if (newMatchOnLeftDueToTrimming > 0 && *resultRightToLeftLen < ASSEMBLE_GRAPH_MAX_SEQ_LEN - 1) {
+                resultRightToLeft[*resultRightToLeftLen] =
+                    hc_assemble_utils_get_new_cigar(WORKER_SIGAR_STATUS_MATCH, newMatchOnLeftDueToTrimming);
+                *resultRightToLeftLen += 1;
+            }
+            if (remainingBasesOnLeft > 0 && *resultRightToLeftLen < ASSEMBLE_GRAPH_MAX_SEQ_LEN - 1) {
+                resultRightToLeft[*resultRightToLeftLen] = hc_assemble_utils_get_new_cigar(element_op, remainingBasesOnLeft);
+                *resultRightToLeftLen += 1;
+            }
         }
     }
 
     // account for any indels at the start of the cigar that weren't processed because they have no adjacent non-indel element to the left
-    resultRightToLeft[*resultRightToLeftLen] =
-        hc_assemble_utils_get_new_cigar(WORKER_SIGAR_STATUS_DELETION, hc_assemle_cigar_cacl_range_size(&haplot->st->refIndelRange));
-    *resultRightToLeftLen += 1;
-    resultRightToLeft[*resultRightToLeftLen] =
-        hc_assemble_utils_get_new_cigar(WORKER_SIGAR_STATUS_INSERTION, hc_assemle_cigar_cacl_range_size(&haplot->st->readIndelRange));
-    *resultRightToLeftLen += 1;
+    int rem_del = hc_assemle_cigar_cacl_range_size(&haplot->st->refIndelRange);
+    int rem_ins = hc_assemle_cigar_cacl_range_size(&haplot->st->readIndelRange);
+    if (rem_del > 0 && *resultRightToLeftLen < ASSEMBLE_GRAPH_MAX_SEQ_LEN - 1) {
+        resultRightToLeft[*resultRightToLeftLen] = hc_assemble_utils_get_new_cigar(WORKER_SIGAR_STATUS_DELETION, rem_del);
+        *resultRightToLeftLen += 1;
+    }
+    if (rem_ins > 0 && *resultRightToLeftLen < ASSEMBLE_GRAPH_MAX_SEQ_LEN - 1) {
+        resultRightToLeft[*resultRightToLeftLen] = hc_assemble_utils_get_new_cigar(WORKER_SIGAR_STATUS_INSERTION, rem_ins);
+        *resultRightToLeftLen += 1;
+    }
 
     // rebuild
     hc_assemble_utils_reverse_stack(resultRightToLeft, *resultRightToLeftLen);
     hc_assemle_cigar_cacl_init_cigar_add(haplot);
-    haplot->st->cigar_back_len = 0;
-    for (n = 0; n < haplot->st->cigar_len; n++) {
-        hc_assemle_cigar_cacl_add_cigar(haplot->st->cigar[n], haplot->st);
+    for (uint32_t idx = 0; idx < haplot->st->cigar_len; idx++) {
+        hc_assemle_cigar_cacl_add_cigar(haplot->st->cigar[idx], haplot->st);
     }
     hc_assemle_cigar_cacl_make_and_record_deletions_removed_result(haplot->st);
 }
 
 static void hc_assemle_cigar_cacl_init_cigar_add(p_assemble_haplotype haplot)
 {
+    haplot->st->cigar_back_len = 0;
+    haplot->st->lastOperator = WORKER_SIGAR_MAX;
     haplot->st->trailingDeletionBasesRemoved = 0;
+    haplot->st->trailingDeletionBasesRemovedInMake = 0;
     haplot->st->leadingDeletionBasesRemoved = 0;
     haplot->st->section = HC_ASSEMBLE_CIGAR_CACL_LEFT_HARD_CLIP;
 }
@@ -363,6 +399,9 @@ static inline int hc_assemle_cigar_cacl_next_base_on_left_is_same(p_assemble_hap
     uint8_t* ref = haplot_st->ref + strlen(HC_ASSEMBLE_SW_PAD_STRING);
     uint8_t* seq = haplot->st->seq + strlen(HC_ASSEMBLE_SW_PAD_STRING);
 
+    if (haplot->st->readIndelRange.from <= 0 || haplot->st->refIndelRange.from <= 0) {
+        return 0;
+    }
     if (seq[haplot->st->readIndelRange.from - 1] != ref[haplot->st->refIndelRange.from - 1]) {
         return 0;
     }
@@ -375,21 +414,14 @@ static int hc_assemle_cigar_cacl_is_indel(uint32_t t) { return t == WORKER_SIGAR
 
 static int hc_assemle_cigar_cacl_cigar_get_latest_indel(uint32_t* cigar, uint32_t cigar_len)
 {
-    int ret_pos = -1;
-    uint32_t i = 0;
-    uint32_t opr, opl, ret_length = 0;
-
-    for (; i < cigar_len; i++) {
-        opr = bam_cigar_op(cigar[i]);
+    int32_t i;
+    for (i = (int32_t)cigar_len - 1; i >= 0; --i) {
+        uint32_t opr = bam_cigar_op(cigar[i]);
         if (opr == WORKER_SIGAR_STATUS_INSERTION || opr == WORKER_SIGAR_STATUS_DELETION) {
-            opl = bam_cigar_oplen(cigar[i]);
-            if (opl > ret_length) {
-                ret_length = opl;
-                ret_pos = i;
-            }
+            return i;
         }
     }
-    return ret_pos;
+    return -1;
 }
 
 static int hc_assemle_cigar_cacl_cigar_get_part_ref_length(uint32_t* cigar, uint32_t cigar_len, uint32_t all_len, int* all_ref)
@@ -405,7 +437,7 @@ static int hc_assemle_cigar_cacl_cigar_get_part_ref_length(uint32_t* cigar, uint
         opl = bam_cigar_oplen(cigar[i]);
 
         if (consumes_ref_bases(opr)) {
-            if (i <= cigar_len + 1) {
+            if (i < cigar_len) {
                 ret_len += opl;
             }
             *all_ref += opl;
@@ -507,7 +539,7 @@ static int hc_assemle_cigar_cacl_make_and_record_deletions_removed_result(p_hc_a
     }
 
     st->trailingDeletionBasesRemovedInMake = 0;
-    if (bam_cigar_op(st->lastOperator) == WORKER_SIGAR_STATUS_DELETION) {
+    if (st->lastOperator == WORKER_SIGAR_STATUS_DELETION && st->cigar_back_len > 0) {
         st->trailingDeletionBasesRemovedInMake = bam_cigar_oplen(st->cigar_back[st->cigar_back_len - 1]);
         st->cigar_back_len -= 1;
     }
@@ -528,7 +560,7 @@ static void hc_assemle_cigar_cacl_add_cigar(uint32_t element, p_hc_assemble_dijk
 {
     uint32_t element_op = bam_cigar_op(element);
     uint32_t element_op_len = bam_cigar_oplen(element);
-    uint32_t lastOperator_op = bam_cigar_op(st->lastOperator);
+    uint32_t lastOperator_op = st->lastOperator;
 
     if (element_op_len == 0) {
         return;
@@ -565,7 +597,7 @@ static void hc_assemle_cigar_cacl_add_cigar(uint32_t element, p_hc_assemble_dijk
         if (lastOperator_op == WORKER_SIGAR_MAX) {
             st->cigar_back[st->cigar_back_len] = element;
             st->cigar_back_len += 1;
-            st->lastOperator = element;
+            st->lastOperator = element_op;
         }
         else if (hc_assemle_cigar_cacl_is_clipping(element_op)) {
             // if we have just started clipping on the right and realize the last element_op was a deletion, remove it
@@ -573,19 +605,19 @@ static void hc_assemle_cigar_cacl_add_cigar(uint32_t element, p_hc_assemble_dijk
             if (!consumes_read_bases(lastOperator_op) && !hc_assemle_cigar_cacl_is_clipping(lastOperator_op)) {
                 st->trailingDeletionBasesRemoved += bam_cigar_oplen(st->cigar_back[st->cigar_back_len - 1]);
                 st->cigar_back[st->cigar_back_len - 1] = element;
-                st->lastOperator = element;
+                st->lastOperator = element_op;
             }
             else if (hc_assemle_cigar_cacl_last_two_elements_were_deletion_and_insertion(st)) {
                 st->trailingDeletionBasesRemoved += bam_cigar_oplen(st->cigar_back[st->cigar_back_len - 2]);
 
                 st->cigar_back[st->cigar_back_len - 2] = st->cigar_back[st->cigar_back_len - 1];
-                st->cigar_back[st->cigar_back_len - 1] =
-                    hc_assemble_utils_get_new_cigar(element_op, bam_cigar_oplen(st->cigar_back[st->cigar_back_len - 1]));
+                st->cigar_back[st->cigar_back_len - 1] = element;
+                st->lastOperator = element_op;
             }
             else {
                 st->cigar_back[st->cigar_back_len] = element;
                 st->cigar_back_len += 1;
-                st->lastOperator = element;
+                st->lastOperator = element_op;
             }
         }
         else if (element_op == WORKER_SIGAR_STATUS_DELETION && lastOperator_op == WORKER_SIGAR_STATUS_INSERTION) {

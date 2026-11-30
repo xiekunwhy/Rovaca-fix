@@ -1,4 +1,5 @@
 #include <chrono>
+#include <cinttypes>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -10,6 +11,7 @@
 #include <map>
 #include <sstream>
 #include <string>
+#include <unistd.h>
 #include <unordered_map>
 
 #include "common/utils/BlockingQueue.h"
@@ -81,8 +83,28 @@ Writer::Writer(bool index, int32_t compression_level, pHCArgs args, bam_hdr_t *b
     , out_{}
     , last_id_back_{INVALID_INT}
     , merge_thread_{nullptr}
+    , spill_pid_{static_cast<int64_t>(::getpid())}
     , ks_pool_{}
 {}
+
+Writer::~Writer()
+{
+    cleanup_spill_files();
+}
+
+std::string Writer::make_spill_filename(int32_t source_id) const
+{
+    return std::string(args_->output) + ".tmp." + std::to_string(spill_pid_) + "." + std::to_string(source_id);
+}
+
+void Writer::cleanup_spill_files()
+{
+    std::lock_guard<std::mutex> lock(spill_mutex_);
+    for (const auto &fname : active_spill_files_) {
+        std::remove(fname.c_str());
+    }
+    active_spill_files_.clear();
+}
 
 kstring_t *Writer::pop_bcf_cache()
 {
@@ -115,7 +137,7 @@ bool Writer::start()
         if (index_) {
             // TBI 单条 contig 上限 2^29 bp，超过则改用 CSI
             for (int32_t i = 0; i < bam_hdr_->n_targets; ++i) {
-                if (static_cast<int64_t>(bam_hdr_->target_len[i]) >= (1LL << 29)) {
+                if (sam_hdr_tid2len(bam_hdr_, i) >= (1LL << 29)) {
                     csi_ = true;
                     break;
                 }
@@ -198,7 +220,7 @@ void Writer::merge_task_thread_call()
     // 只统计缓存在 discontinuous_result 中的乱序任务，作为积压量和落盘阈值
     size_t backlog_count = 0, spill_count = 0;
     auto last_mem_log = std::chrono::steady_clock::now();
-    while (expected_id != last_id_back_) {
+    while (expected_id != last_id_back_.load(std::memory_order_acquire)) {
         if (std::chrono::steady_clock::now() - last_mem_log >= std::chrono::minutes(5)) {
             last_mem_log = std::chrono::steady_clock::now();
             log_writer_mem_stats(backlog_count, spill_count);
@@ -221,7 +243,11 @@ void Writer::merge_task_thread_call()
         else {
             // 积压超过阈值时把结果文本落盘，仅保留元数据，避免个别复杂区域卡住时内存无界增长
             if (backlog_count >= BCF_MAX_COUNT && writetmp_ && nullptr != task->cache) {
-                std::string tmp_name = std::string(args_->output) + "." + std::to_string(task->source_id);
+                std::string tmp_name = make_spill_filename(task->source_id);
+                {
+                    std::lock_guard<std::mutex> lock(spill_mutex_);
+                    active_spill_files_.insert(tmp_name);
+                }
                 std::ofstream tmp_file(tmp_name, std::ios::binary | std::ios::trunc);
                 if (tmp_file.is_open()) {
                     tmp_file.write(task->cache->s, task->cache->l);
@@ -241,6 +267,12 @@ void Writer::merge_task_thread_call()
                 }
                 else {
                     // 落盘失败则保留在内存中，保证结果不丢失
+                    if (tmp_file.is_open()) tmp_file.close();
+                    std::remove(tmp_name.c_str());
+                    {
+                        std::lock_guard<std::mutex> lock(spill_mutex_);
+                        active_spill_files_.erase(tmp_name);
+                    }
                     RovacaLogger::error("Can't write {} to disk, keep it in memory.", tmp_name);
                 }
             }
@@ -262,7 +294,7 @@ void Writer::merge_task_thread_call()
             else if (task->save_file) {
                 int32_t resize_ret = ks_resize(&merge_ks, task->word_number + 1);
                 CHECK_CONDITION_EXIT(resize_ret != 0, "error: ks_resize");
-                std::string tmp_name = std::string(args_->output) + "." + std::to_string(task->source_id);
+                std::string tmp_name = make_spill_filename(task->source_id);
                 std::ifstream tmp_file(tmp_name, std::ios::binary);
                 CHECK_CONDITION_EXIT(!tmp_file.is_open(), "Can't read {} from disk.", tmp_name);
                 tmp_file.read(merge_ks.s, task->word_number);
@@ -274,6 +306,10 @@ void Writer::merge_task_thread_call()
                 task->cache = &merge_ks;
                 resolve_overrides_and_write_task(task);
                 std::remove(tmp_name.c_str());
+                {
+                    std::lock_guard<std::mutex> lock(spill_mutex_);
+                    active_spill_files_.erase(tmp_name);
+                }
                 ks_clear(&merge_ks);
             }
             delete task;
@@ -283,6 +319,7 @@ void Writer::merge_task_thread_call()
         }
     }
 
+    cleanup_spill_files();
     ks_free(&del_cache_);
     ks_free(&merge_ks);
 
@@ -295,16 +332,21 @@ void Writer::merge_task_thread_call()
         CHECK_CONDITION_EXIT(ret != 0, "failed to build index");
     }
     hts_close(out_.out_file);
+    out_.out_file = nullptr;
     bcf_hdr_destroy(out_.hdr);
+    out_.hdr = nullptr;
 }
 
 void Writer::close_file()
 {
-    if (!args_->idx_name.empty()) {
-        int ret = bcf_idx_save(out_.out_file);
-        CHECK_CONDITION_EXIT(ret != 0, "failed to build index");
+    cleanup_spill_files();
+    if (out_.out_file) {
+        if (!args_->idx_name.empty()) {
+            bcf_idx_save(out_.out_file);
+        }
+        hts_close(out_.out_file);
+        out_.out_file = nullptr;
     }
-    hts_close(out_.out_file);
 }
 
 int32_t Writer::index_tid_for_push(int32_t tid, const char* contig_name)
@@ -321,7 +363,8 @@ bool Writer::check_deletion_variant(const std::shared_ptr<char> &ref, kstring_t 
     int32_t tid;
     int64_t start, stop;
     kstring_t sub_str{0, 0, nullptr};
-    size_t offset{0}, current_line_len, start_len, stop_len;
+    size_t offset{0}, current_line_len, start_len;
+    std::string contig_name;
     for (offset = 0; offset < s->l; offset += current_line_len) {
         current_line_len = 0;
         for (q = s->s + offset; *q != '\n'; ++q, ++current_line_len) {}
@@ -336,16 +379,12 @@ bool Writer::check_deletion_variant(const std::shared_ptr<char> &ref, kstring_t 
         }
 
         for (c = sub_str.s, q = c; *q != '\t'; ++q) {}  // chr
-        strncpy(contig_cache, c, q - c);
-        contig_cache[q - c] = '\0';  // 追加结尾
-        tid = bcf_hdr_name2id(out_.hdr, contig_cache);
+        contig_name.assign(c, static_cast<size_t>(q - c));
+        tid = bcf_hdr_name2id(out_.hdr, contig_name.c_str());
 
         for (p = q + 1, q = p; *q != '\t'; ++q) {}  // pos
-
-        start_len = q - p;
-        strncpy(pos_cache, p, start_len);
-        pos_cache[start_len] = '\0';  // 追加结尾
-        start = atol(pos_cache);
+        start_len = static_cast<size_t>(q - p);
+        start = std::strtoll(p, nullptr, 10);
 
         // start < next_available_start_成立时要看 end_key 是否大于 next_available_start_
         if (start < next_available_start_) {
@@ -353,14 +392,11 @@ bool Writer::check_deletion_variant(const std::shared_ptr<char> &ref, kstring_t 
             for (i = q + 1, q = i; *q != '\t'; ++q) {}  // id
             for (r = q + 1, q = r; *q != '\t'; ++q) {}  // ref
             for (o = q + 1, q = o; *q != '\t'; ++q) {}  // alt
-            for (o = q + 1, q = o; *q != '\t'; ++q) {}  // filter
             for (o = q + 1, q = o; *q != '\t'; ++q) {}  // qual
-            for (e = q + 1, q = e; *q != '='; ++q) {}   // =
-            for (e = q + 1, q = e; *q != '\t'; ++q) {}  // end
-            stop_len = q - e;
-            strncpy(pos_cache, e, stop_len);
-            pos_cache[stop_len] = '\0';  // 追加结尾
-            stop = atol(pos_cache);
+            for (o = q + 1, q = o; *q != '\t'; ++q) {}  // filter
+            for (e = q + 1, q = e; *q != '='; ++q) {}   // END=
+            for (e = q + 1, q = e; *q != '\t' && *q != ';'; ++q) {}  // end
+            stop = std::strtoll(e, nullptr, 10);
             if (stop < next_available_start_) {
                 continue;  // 被del跨越
             }
@@ -371,36 +407,43 @@ bool Writer::check_deletion_variant(const std::shared_ptr<char> &ref, kstring_t 
             */
 
             r[0] = ref.get()[next_available_start_ - 1];
-            if (start_len == number_of_digits(next_available_start_)) {
-                memset(del_cache_.s, 0, (start_len + 8) & ~7);
-                sprintf(del_cache_.s, "%ld", next_available_start_);
-                strncpy(p, del_cache_.s, start_len);
+            const size_t new_digits = number_of_digits(next_available_start_);
+            if (start_len == new_digits) {
+                int32_t r_res = ks_resize(&del_cache_, start_len + 16);
+                CHECK_CONDITION_EXIT(r_res != 0, "error: ks_resize del_cache_");
+                std::snprintf(del_cache_.s, start_len + 16, "%" PRId64, next_available_start_);
+                std::memcpy(p, del_cache_.s, start_len);
                 *current_offset = offset;
                 break;
             }
             else {
-                del_cache_.l = current_line_len + number_of_digits(next_available_start_) - start_len;
+                del_cache_.l = current_line_len + new_digits - start_len;
+                int32_t r_res = ks_resize(&del_cache_, del_cache_.l + 1);
+                CHECK_CONDITION_EXIT(r_res != 0, "error: ks_resize del_cache_");
+
                 size_t current_len = 0;
                 size_t len = 0;
                 for (char *cc = c; *cc != '\t'; ++cc, ++len) {}
-                strncpy(del_cache_.s + current_len, c, len + 1);
+                std::memcpy(del_cache_.s + current_len, c, len + 1);
                 current_len = len + 1;
-                sprintf(del_cache_.s + current_len, "%ld\t", next_available_start_);
-                current_len += number_of_digits(next_available_start_) + 1;
+                int written = std::snprintf(del_cache_.s + current_len, new_digits + 2, "%" PRId64 "\t", next_available_start_);
+                CHECK_CONDITION_EXIT(written != static_cast<int>(new_digits + 1), "resolve del overrides snprintf error");
+                current_len += new_digits + 1;
                 len = 0;
                 for (char *ii = i; *ii != '\n'; ++ii, ++len) {}
                 len += 1;
-                strncpy(del_cache_.s + current_len, i, len);
+                std::memcpy(del_cache_.s + current_len, i, len);
                 current_len += len;
+                del_cache_.s[current_len] = '\0';
                 CHECK_CONDITION_EXIT(current_len != del_cache_.l, "resolve del overrides error");
                 if (out_.out_file->format.compression == bgzf) {
                     int32_t ret = int32_t(bgzf_write(out_.out_file->fp.bgzf, del_cache_.s, del_cache_.l));
                     CHECK_CONDITION_EXIT(size_t(ret) != del_cache_.l, "error: vcf_write_line");
 
                     if (index_) {
-                        int32_t btid = index_tid_for_push(tid, contig_cache);
+                        int32_t btid = index_tid_for_push(tid, contig_name.c_str());
 
-                        ret = bgzf_idx_push(out_.out_file->fp.bgzf, out_.out_file->idx, btid, start - 1, stop - 1,
+                        ret = bgzf_idx_push(out_.out_file->fp.bgzf, out_.out_file->idx, btid, next_available_start_ - 1, stop,
                                             bgzf_tell(out_.out_file->fp.bgzf), 1);
                         CHECK_CONDITION_EXIT(ret != 0, "error: hts_idx_push");
                     }
@@ -433,6 +476,7 @@ void Writer::resolve_overrides_and_write_task(pWriterTask task)
     int64_t start, stop;
     bool punctured{false};
     size_t current_line_len, current_offset = 0;
+    std::string contig_name;
 
     kstring_t *str = task->cache;
     kstring_t sub_str{0, 0, nullptr};
@@ -474,15 +518,12 @@ void Writer::resolve_overrides_and_write_task(pWriterTask task)
             if (index_) {
                 // chr
                 for (q = sub_str.s, w = q; *w != '\t'; ++w) {}
-                strncpy(contig_cache, q, w - q);
-                contig_cache[w - q] = '\0';  // 追加结尾
-                tid = bcf_hdr_name2id(out_.hdr, contig_cache);
+                contig_name.assign(q, static_cast<size_t>(w - q));
+                tid = bcf_hdr_name2id(out_.hdr, contig_name.c_str());
 
                 // pos
                 for (q = w + 1, w = q; *w != '\t'; ++w) {}
-                strncpy(pos_cache, q, w - q);
-                pos_cache[w - q] = '\0';  // 追加结尾
-                start = atol(pos_cache);
+                start = std::strtoll(q, nullptr, 10);
 
                 // id
                 for (q = w + 1, w = q; *w != '\t'; ++w) {}
@@ -500,15 +541,13 @@ void Writer::resolve_overrides_and_write_task(pWriterTask task)
                     if (*q == '.') {
                         // filter
                         for (q = w + 1, w = q; *w != '\t'; ++w) {}
-                        // info
-                        for (q = w + 5, w = q; *w != '\t'; ++w) {}
-                        strncpy(pos_cache, q, w - q);
-                        pos_cache[w - q] = '\0';  // 追加结尾
-                        stop = atol(pos_cache) + 1;
+                        // info (END=...)
+                        for (q = w + 5, w = q; *w != '\t' && *w != ';'; ++w) {}
+                        stop = std::strtoll(q, nullptr, 10) + 1;
                     }
                 }
 
-                btid = index_tid_for_push(tid, contig_cache);
+                btid = index_tid_for_push(tid, contig_name.c_str());
 
                 ret = bgzf_idx_push(out_.out_file->fp.bgzf, out_.out_file->idx, btid, start - 1, stop - 1,
                                     bgzf_tell(out_.out_file->fp.bgzf), 1);
@@ -542,7 +581,7 @@ std::string Writer::generate_gvcf_block_line(int32_t min_gq, int32_t max_gq)
     return oss.str();
 }
 
-std::string Writer::generate_contig_line(const char *chr_name, uint32_t len)
+std::string Writer::generate_contig_line(const char *chr_name, int64_t len)
 {
     std::ostringstream oss;
     oss << "##contig=<ID=" << std::string(chr_name) << ",length=" << len << ">";
@@ -569,6 +608,9 @@ bcf_hdr_t *Writer::init_vcf_header(pHCArgs args, bam_hdr_t *bam_hdr)
 
     int32_t ret;
     // clang-format off
+    ret = bcf_hdr_append(hdr, "##ALT=<ID=*,Description=\"Represents allele(s) other than observed.\">");
+    CHECK_CONDITION_EXIT(ret != 0, "bcf_hdr_append: ALT=*");
+
     ret = bcf_hdr_append(hdr, "##FILTER=<ID=LowQual,Description=\"Low quality\">");
     CHECK_CONDITION_EXIT(ret != 0, "bcf_hdr_append: FILTER");
 
@@ -580,8 +622,14 @@ bcf_hdr_t *Writer::init_vcf_header(pHCArgs args, bam_hdr_t *bam_hdr)
     CHECK_CONDITION_EXIT(ret != 0, "bcf_hdr_append: FORMAT=GQ");
     ret = bcf_hdr_append(hdr, "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">");
     CHECK_CONDITION_EXIT(ret != 0, "bcf_hdr_append: FORMAT=GT");
+    ret = bcf_hdr_append(hdr, "##FORMAT=<ID=PGT,Number=1,Type=String,Description=\"Physical phasing haplotype information, describing how the alternate alleles are phased in relation to one another; will always be heterozygous and is not intended to describe called alleles\">");
+    CHECK_CONDITION_EXIT(ret != 0, "bcf_hdr_append: FORMAT=PGT");
+    ret = bcf_hdr_append(hdr, "##FORMAT=<ID=PID,Number=1,Type=String,Description=\"Physical phasing ID information, where each unique ID within a given sample (but not across samples) connects records within a phasing group\">");
+    CHECK_CONDITION_EXIT(ret != 0, "bcf_hdr_append: FORMAT=PID");
     ret = bcf_hdr_append(hdr, "##FORMAT=<ID=PL,Number=G,Type=Integer,Description=\"Normalized, Phred-scaled likelihoods for genotypes as defined in the VCF specification\">");
     CHECK_CONDITION_EXIT(ret != 0, "bcf_hdr_append: FORMAT=PL");
+    ret = bcf_hdr_append(hdr, "##FORMAT=<ID=PS,Number=1,Type=Integer,Description=\"Phasing set (typically the position of the first variant in the set)\">");
+    CHECK_CONDITION_EXIT(ret != 0, "bcf_hdr_append: FORMAT=PS");
     // clang-format on
 
     std::string command_line = generate_command_line(args->tool_name, args->command_line.c_str());
@@ -641,6 +689,8 @@ bcf_hdr_t *Writer::init_gvcf_header(pHCArgs args, bam_hdr_t *bam_hdr)
 
     int32_t ret;
     // clang-format off
+    ret = bcf_hdr_append(hdr, "##ALT=<ID=*,Description=\"Represents allele(s) other than observed.\">");
+    CHECK_CONDITION_EXIT(ret != 0, "bcf_hdr_append: ALT=*");
     ret = bcf_hdr_append(hdr, "##ALT=<ID=NON_REF,Description=\"Represents any possible alternative allele not already represented at this location by REF and ALT\">");
     CHECK_CONDITION_EXIT(ret != 0, "bcf_hdr_append: ALT");
     
@@ -712,13 +762,14 @@ void Writer::generate_gvcf_block(bcf_hdr_t *hdr, pHCArgs args)
     int32_t pre = 0, ret;
     std::string block_line;
     for (int32_t b : args->gvcf_gq_bands) {
+        if (b <= pre) continue;
         block_line = generate_gvcf_block_line(pre, b);
         ret = bcf_hdr_append(hdr, block_line.c_str());
         CHECK_CONDITION_EXIT(ret != 0, "bcf_hdr_append: GVCFBlock={}", block_line.c_str());
         pre = b;
     }
-    if (pre == MAX_GENOTYPE_QUAL) {
-        block_line = generate_gvcf_block_line(pre, pre + 1);
+    if (pre <= MAX_GENOTYPE_QUAL) {
+        block_line = generate_gvcf_block_line(pre, MAX_GENOTYPE_QUAL + 1);
         ret = bcf_hdr_append(hdr, block_line.c_str());
         CHECK_CONDITION_EXIT(ret != 0, "bcf_hdr_append: GVCFBlock={}", block_line.c_str());
     }
@@ -729,7 +780,7 @@ void Writer::generate_contig(bcf_hdr_t *hdr, bam_hdr_t *bam_hdr)
     int32_t ret;
     std::string contig_line;
     for (int32_t i = 0; i < bam_hdr->n_targets; ++i) {
-        contig_line = generate_contig_line(bam_hdr->target_name[i], bam_hdr->target_len[i]);
+        contig_line = generate_contig_line(bam_hdr->target_name[i], sam_hdr_tid2len(bam_hdr, i));
         ret = bcf_hdr_append(hdr, contig_line.c_str());
         CHECK_CONDITION_EXIT(ret != 0, "bcf_hdr_append: contig={}", contig_line.c_str());
     }

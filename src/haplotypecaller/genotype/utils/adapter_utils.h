@@ -99,7 +99,7 @@ bcf1_t* variant2bcf(bam_hdr_t* bam_header, bcf_hdr_t* vcf_header, pVariant vc, b
 /*!
  * @brief 非变异点转bcf1_t
  */
-bcf1_t* variant2bcf(bam_hdr_t* bam_header, bcf_hdr_t* vcf_header, int32_t tid, int64_t pos, pAllele ref, int32_t block_end, int32_t dp,
+bcf1_t* variant2bcf(bam_hdr_t* bam_header, bcf_hdr_t* vcf_header, int32_t tid, int64_t pos, pAllele ref, int64_t block_end, int32_t dp,
                     int32_t gq, int32_t min_dp, const std::vector<int32_t>& pls, bcf1_t* b);
 
 }  // namespace AdapterUtils

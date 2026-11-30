@@ -8,30 +8,33 @@
 void ActiveMainThreadDispatchTasks::run()
 {
     bool finish = false;
+    bool sent_finish = false;
     int current_tid = -1;
     hts_pos_t start = HTS_POS_MIN;
     hts_pos_t end = HTS_POS_MIN;
     hts_pos_t actual_start = HTS_POS_MIN;
     hts_pos_t actual_end = HTS_POS_MIN;
     int work_id = 0;
-    int ref_len = 0;
+    hts_pos_t ref_len = 0;
     int max_size = 0;
     while (!finish) {
         std::shared_ptr<BamSource> bam_source = m_bam_resource->pop();
         bam_source->new_mempool();
         std::pmr::vector<bam1_t *> cover_reads(bam_source->pool);
-        // std::cerr << "dispatch id" << work_id << std::endl;
         finish = fetch_block_reads();
 
         bool ret = split_reads(current_tid, start, end, actual_start, actual_end, cover_reads);
-        if (!ret) break;
+        if (!ret) {
+            m_bam_resource->push(bam_source);
+            break;
+        }
         std::shared_ptr<char> ref_base = m_fasta_loader->get(current_tid, ref_len);
         std::shared_ptr<ActiveBaseResource> resource = m_base_resource->pop();
         get_target_biset(current_tid, actual_start, actual_end, resource->target, resource->m_target);
         {
             std::lock_guard<std::mutex> lock(m_block_resource->m_mutex);
             if (m_block_resource->m_reads_buffer.empty()) {
-                finish = true;
+                // Keep finish as returned by fetch_block_reads() (true only at stream EOF).
             }
             else {
                 finish &=
@@ -40,24 +43,29 @@ void ActiveMainThreadDispatchTasks::run()
                       (m_block_resource->m_reads_buffer.back().tid == current_tid && m_block_resource->m_reads_buffer.back().end < end)));
             }
         }
-        // std::cerr << "start pool work id " << work_id << "tid:" << current_tid << "real:" << start << "-" << end
-        //           << "actual:" << actual_start << "-" << actual_end << "m_bit:" << actual_end - actual_start << std::endl;
+        if (finish) {
+            sent_finish = true;
+        }
         max_size = std::max(max_size, (int)(actual_end - actual_start));
         boost::asio::post(*m_run_pool, [=] {
             pthread_setname_np(pthread_self(), "ActiveRegionBase");
             resource->new_mempool();
             ActiveBase *base = new HcActiveBase(resource->pool, m_sample_ploidy, current_tid, start, end, actual_start, actual_end,
-                                                m_bed_loader ? resource->target : nullptr, work_id, ref_base.get(), ref_len);
+                                                m_bed_loader ? resource->target : nullptr, work_id, ref_base.get(), ref_len,
+                                                m_snp_heterozygosity);
 
             for (auto reads : cover_reads) {
                 base->process_bam_to_slot(reads, 0, 0);
             }
             base->compulte_all_likelihood();
-            BaseSource basesource({resource, base, finish});
+            BaseSource basesource({resource, base, finish, finish ? work_id : -1});
             m_reduce_queue->push(basesource);
             m_bam_resource->push(bam_source);
         });
         work_id++;
+    }
+    if (!sent_finish) {
+        m_reduce_queue->push(BaseSource{nullptr, nullptr, true, work_id - 1});
     }
     RovacaLogger::info("All regions completed and dispatched. Max size upon dispatch completion: {} last tid {}", max_size, current_tid);
 }
@@ -82,8 +90,10 @@ bool ActiveMainThreadDispatchTasks::fetch_block_reads()
 
     do {
         if (!m_stream->has_next()) {
-            m_block_resource->m_reads_buffer.back().is_out_chrom = true;
-            m_block_resource->m_reads_buffer.back().is_out_interval = true;
+            if (!m_block_resource->m_reads_buffer.empty()) {
+                m_block_resource->m_reads_buffer.back().is_out_chrom = true;
+                m_block_resource->m_reads_buffer.back().is_out_interval = true;
+            }
             return true;
         }
         bam1_t *bam = m_stream->next(file_index);
@@ -135,7 +145,22 @@ bool ActiveMainThreadDispatchTasks::split_reads(int &tid, hts_pos_t &start, hts_
                                                 std::pmr::vector<bam1_t *> &cover_reads)
 {
     std::lock_guard<std::mutex> lock(m_block_resource->m_mutex);
-    if (m_block_resource->m_reads_buffer.empty()) return false;
+    if (m_block_resource->m_reads_buffer.empty()) {
+        if (m_fasta_info->key.empty()) return false;
+        if (tid == -1 || start == -1 || end == -1) {
+            tid = 0;
+            start = actual_start = actual_end = 0;
+            end = (hts_pos_t)m_fasta_info->idict[0];
+            return true;
+        }
+        if (end < (hts_pos_t)m_fasta_info->idict[tid]) {
+            start = end;
+            actual_start = actual_end = 0;
+            end = (hts_pos_t)m_fasta_info->idict[tid];
+            return true;
+        }
+        return false;
+    }
 
     if (tid == -1 || start == -1 || end == -1) {
         if (m_block_resource->m_reads_buffer.front().tid != 0) {
@@ -285,51 +310,58 @@ void ActiveMainThreadReduce::region_handle(int &region_id)
                 last_tid++;
             }
             if (!force_non_active_ && !region->active) {
-                delete region;
+                free(region);
                 continue;
             }
 
             std::vector<bam1_t *> reads;
             bool record_index = false;
-            for (auto it = m_block_resource->m_reads_buffer.begin(); it != m_block_resource->m_reads_buffer.end();) {
-                if ((it->max_end < region->start_index - read_padded_span && it->tid == region->tid) || it->tid < region->tid) {
-                    std::lock_guard<std::mutex> lock(m_block_resource->m_mutex);
-                    m_block_resource->m_reads_idle.splice(m_block_resource->m_reads_idle.begin(), it->bams);
-                    it = m_block_resource->m_reads_buffer.erase(it);
-                }
-                else if (it->tid > region->tid || it->start > region->end_index + read_padded_span) {
-                    break;
-                }
-                else {
-                    for (auto read_it = block_itertor == it ? bam_itertor : it->bams.begin(); read_it != it->bams.end(); read_it++) {
-                        if (__glibc_unlikely(!record_index && read_it->ref_end_pos > region->end_index - read_padded_span)) {
-                            block_itertor = it;
-                            bam_itertor = read_it;
-                            record_index = true;
+            {
+                std::lock_guard<std::mutex> lock(m_block_resource->m_mutex);
+                for (auto it = m_block_resource->m_reads_buffer.begin(); it != m_block_resource->m_reads_buffer.end();) {
+                    if ((it->max_end < region->start_index - read_padded_span && it->tid == region->tid) || it->tid < region->tid) {
+                        if (has_block_itertor_ && block_itertor == it) {
+                            has_block_itertor_ = false;
                         }
-                        if (read_it->bam->core.pos > region->end_index + read_padded_span) {
-                            break;
-                        }
-                        else if (read_it->ref_end_pos > region->start_index - read_padded_span) {
-                            bam1_t *bam = region_resouce->pool_->alloc_bam_struct_pool();
-                            if (!bam) {
-                                bam = bam_init1();
-                            }
-                            if (!bam_copy1(bam, read_it->bam)) {
-                                return;
-                            }
-                            region_resouce->pool_->peek_bam(bam);
-                            reads.push_back(bam);
-                        }
+                        m_block_resource->m_reads_idle.splice(m_block_resource->m_reads_idle.begin(), it->bams);
+                        it = m_block_resource->m_reads_buffer.erase(it);
                     }
-                    it++;
+                    else if (it->tid > region->tid || it->start > region->end_index + read_padded_span) {
+                        break;
+                    }
+                    else {
+                        for (auto read_it = (has_block_itertor_ && block_itertor == it) ? bam_itertor : it->bams.begin();
+                             read_it != it->bams.end(); read_it++) {
+                            if (__glibc_unlikely(!record_index && read_it->ref_end_pos > region->end_index - read_padded_span)) {
+                                block_itertor = it;
+                                bam_itertor = read_it;
+                                has_block_itertor_ = true;
+                                record_index = true;
+                            }
+                            if (read_it->bam->core.pos > region->end_index + read_padded_span) {
+                                break;
+                            }
+                            else if (read_it->ref_end_pos > region->start_index - read_padded_span) {
+                                bam1_t *bam = region_resouce->pool_->alloc_bam_struct_pool();
+                                if (!bam) {
+                                    bam = bam_init1();
+                                }
+                                if (!bam_copy1(bam, read_it->bam)) {
+                                    return;
+                                }
+                                region_resouce->pool_->peek_bam(bam);
+                                reads.push_back(bam);
+                            }
+                        }
+                        it++;
+                    }
                 }
             }
             result.emplace_back(reads, region, region_id);
             region_id++;
         }
         if (!result.empty()) {
-            int target_len = 0;
+            hts_pos_t target_len = 0;
             std::shared_ptr<char> ref_base = m_fasta_loader->get(last_tid, target_len);
             std::shared_ptr<RegionSource> source =
                 std::make_shared<RegionSource>(ref_base, last_tid, target_len, result, 0, false, region_resouce);
@@ -355,17 +387,23 @@ void ActiveMainThreadReduce::run()
     while (!engine->is_finish()) {
         // 从队列里获取计算完似然值的activeBase
         BaseSource base_source = m_dispatch_queue->pop();
+        if (base_source.base == nullptr) {
+            if (base_source.finish) {
+                engine->update_finish(base_source.last_work_id);
+            }
+            while (!engine->region_is_empty()) region_manager->poll(false);
+            region_manager->flush(true);
+            continue;
+        }
         {
             std::shared_ptr<ActiveBase> base(base_source.base);
             work_id = base->get_work_id();
             if (base_source.finish) {
                 engine->update_finish(work_id);
             }
-            // record  pair of work resouce and work id
+            // record pair of work resource and work id
             m_cache.insert({work_id, base_source.base_source});
-            // std::cerr << "get base id" << work_id << "start:" << base->get_start() << "end" << base->get_stop() << std::endl;
             engine->append(base);
-            // Release base resource
         }
         std::vector<int> release_ids = engine->get_release_id();
         engine->release_expired_work_id();

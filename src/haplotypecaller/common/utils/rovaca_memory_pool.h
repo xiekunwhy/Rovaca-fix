@@ -30,7 +30,7 @@ public:
 private:
     void *do_allocate(size_t _bytes, size_t _alignment) override;
     void do_deallocate([[maybe_unused]] void *_p, [[maybe_unused]] size_t _bytes, [[maybe_unused]] size_t _alignment) override {}
-    bool do_is_equal([[maybe_unused]] const memory_resource &_other) const noexcept override { return false; }
+    bool do_is_equal(const memory_resource &_other) const noexcept override { return this == &_other; }
 
     /*!
      * @brief 以下两个函数配合 MemoryPoolGuard 使用, 对内存的精细化控制

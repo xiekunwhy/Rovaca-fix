@@ -40,10 +40,13 @@ void BlockCombiner::submit(pVariant vc, kstring_t *s)
     bool is_del = ref_length > 1;
     bool is_variant = vc->has_log10_error();
     if (is_variant && is_del) {
-        del_line_offset_ = 1;
-        next_variant_pos_ = vc->get_start() + ref_length;
+        int64_t del_next_pos = vc->get_start() + ref_length;
+        if (!del_line_offset_ || del_next_pos > next_variant_pos_) {
+            del_line_offset_ = 1;
+            next_variant_pos_ = del_next_pos;
+        }
     }
-    else if (del_line_offset_ && ((is_variant && !is_del) || vc->get_start() >= next_variant_pos_)) {
+    else if (del_line_offset_ && vc->get_start() >= next_variant_pos_) {
         del_line_offset_ = 0;
         next_variant_pos_ = INVALID_INT;
     }
@@ -76,8 +79,13 @@ void BlockCombiner::submit(pVariant vc, kstring_t *s)
         }
         else {
             emit_current_block(s);
-            next_available_start_ = vc->get_stop();
-            contig_of_next_available_start_ = vc->get_tid();
+            if (contig_of_next_available_start_ == vc->get_tid() && next_available_start_ != INVALID_INT) {
+                next_available_start_ = std::max(next_available_start_, vc->get_stop());
+            }
+            else {
+                next_available_start_ = vc->get_stop();
+                contig_of_next_available_start_ = vc->get_tid();
+            }
             AdapterUtils::variant2bcf(bam_herder_, vcf_herder_, vc, output_);
             ret = vcf_format1(vcf_herder_, output_, s);
             CHECK_CONDITION_EXIT(ret != 0, "error: vcf_format1");
@@ -150,6 +158,7 @@ bcf1_t *BlockCombiner::add_hom_ref_site(pVariant vc, pGenotype g)
             if (vc->get_stop() <= next_available_start_) {
                 return nullptr;
             }
+            vc->set_start(next_available_start_ + 1);
         }
         next_available_start_ = INVALID_INT;
         contig_of_next_available_start_ = INVALID_INT;

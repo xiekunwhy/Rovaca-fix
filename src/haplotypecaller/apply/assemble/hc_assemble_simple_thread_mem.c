@@ -15,7 +15,7 @@
 #include "hc_assemble.h"
 #include "mem_pool_auto_enlarge.h"
 
-static void hc_assemble_thread_mem_enalrge_pool(p_hc_assemble_thread_mem pool);
+static void hc_assemble_thread_mem_enalrge_pool(p_hc_assemble_thread_mem pool, uint32_t min_size);
 
 /**
  * @brief 初始化一个内存池
@@ -42,7 +42,7 @@ p_hc_assemble_thread_mem hc_assemble_thread_mem_init(unsigned int size)
         free(mem);
         return NULL;
     }
-    memset(pool, 0, sizeof(auto_enlarge_mempool));
+    memset(pool, 0, sizeof(hc_assemble_thread_mem));
 
     mem->used = 0;
     pool->run_pool = mem;
@@ -62,6 +62,9 @@ void hc_assemble_thread_mem_term(p_hc_assemble_thread_mem pool)
 {
     p_hc_assemble_thread_mem_item cache, tmp1, tmp2;
 
+    if (!pool) {
+        return;
+    }
     CDL_FOREACH_SAFE(pool->memory, cache, tmp1, tmp2)
     {
         CDL_DELETE(pool->memory, cache);
@@ -76,16 +79,18 @@ void hc_assemble_thread_mem_term(p_hc_assemble_thread_mem pool)
  *
  * @param pool          内存池
  */
-static void hc_assemble_thread_mem_enalrge_pool(p_hc_assemble_thread_mem pool)
+static void hc_assemble_thread_mem_enalrge_pool(p_hc_assemble_thread_mem pool, uint32_t min_size)
 {
     p_hc_assemble_thread_mem_item mem = NULL;
+    uint32_t alloc_size = pool->size > min_size ? pool->size : min_size;
 
-    if (pool->run_pool->next) {
+    if (pool->run_pool->next && pool->run_pool->next != pool->memory && alloc_size <= pool->size) {
         pool->run_pool = pool->run_pool->next;
+        pool->run_pool->used = 0;
         return;
     }
 
-    mem = (p_hc_assemble_thread_mem_item)malloc(sizeof(hc_assemble_thread_mem_item) + pool->size);
+    mem = (p_hc_assemble_thread_mem_item)malloc(sizeof(hc_assemble_thread_mem_item) + alloc_size);
 
     if (!mem) {
         statics_print_error("No Memory");
@@ -107,13 +112,17 @@ static void hc_assemble_thread_mem_enalrge_pool(p_hc_assemble_thread_mem pool)
 void* hc_assemble_thread_mem_malloc(p_hc_assemble_thread_mem pool, uint32_t wantsize)
 {
     void* res = NULL;
+    uint32_t aligned_size = (wantsize + 7U) & ~7U;
+    if (aligned_size == 0) {
+        aligned_size = 8U;
+    }
 
-    while (__glibc_unlikely(pool->run_pool->used + wantsize >= pool->size)) {
-        hc_assemble_thread_mem_enalrge_pool(pool);
+    if (__glibc_unlikely(pool->run_pool->used + aligned_size > pool->size)) {
+        hc_assemble_thread_mem_enalrge_pool(pool, aligned_size);
     }
 
     res = pool->run_pool->mem + pool->run_pool->used;
-    pool->run_pool->used += wantsize;
+    pool->run_pool->used += aligned_size;
     return res;
 }
 

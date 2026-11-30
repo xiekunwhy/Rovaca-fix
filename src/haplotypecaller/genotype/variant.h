@@ -21,7 +21,8 @@ private:
     pBases _db_id{nullptr};
     pInfoData _info{nullptr};
     pGenotypesContext _genotypes{nullptr};
-    int32_t _tid{INVALID_INT}, _source_id{INVALID_INT}, _block_end{INVALID_INT};
+    int32_t _tid{INVALID_INT}, _source_id{INVALID_INT};
+    int64_t _block_end{INVALID_INT};
     VariantType _type{VT_UNINITIALIZED}, _type_ignoring_non_ref{VT_UNINITIALIZED};
 
     /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
@@ -46,7 +47,7 @@ public:
     pAllele ref_allele() const { return _ref; }
     pAllele biallelic_alt() const { return _biallelic_alt; }
     pAllele alternate_allele_at(uint32_t i) const { return _alleles.at(i + 1); }  // first is ref
-    int32_t end_key() const { return _block_end; }
+    int64_t end_key() const { return _block_end; }
     pBases db_id() const { return _db_id; }
     pInfoData info() const { return _info; }
     pGenotypesContext genotype() { return _genotypes; }
@@ -64,7 +65,7 @@ public:
     void set_alleles(const AlleleVector& alleles);
     void set_info(pInfoData info) { _info = info; }
     void set_id(pBases id) { _db_id = id; }
-    void set_end_key(int32_t end) { _block_end = end; }
+    void set_end_key(int64_t end) { _block_end = end; }
     void set_source_id(int32_t id) { _source_id = id; }
     void set_log10_error(double error) { _log10_error = error; }
     void set_genotype(pGenotypesContext genotypes) { _genotypes = genotypes; }

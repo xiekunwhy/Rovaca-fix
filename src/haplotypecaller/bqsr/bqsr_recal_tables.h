@@ -4,6 +4,7 @@
 #include <float.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <map>
 #include <string>
@@ -47,7 +48,7 @@ public:
     void non_quantization()
     {
         quantizationLevels_ = RECALDATUM_MAX_RECALIBRATED_Q_SCORE;
-        for (int i = 0; i < quantizationLevels_; i++) {
+        for (int i = 0; i <= quantizationLevels_; i++) {
             quantized_quals_[i] = static_cast<uint8_t>(i);
         }
     }
@@ -55,52 +56,71 @@ public:
 
 struct RecalDatum
 {
-    double estimated_qual;
-    mutable double empirical_qual;
-    double num_mismatches;
-    long num_observations;
-    bool valid;
-    RecalDatum() { valid = false; }
+    double estimated_qual{0.0};
+    mutable std::atomic<double> empirical_qual{RECALDATUM_UNINITIALIZED};
+    double num_mismatches{0.0};
+    long num_observations{0};
+    bool valid{false};
+    RecalDatum() = default;
+    RecalDatum(const RecalDatum& other)
+        : estimated_qual(other.estimated_qual)
+        , empirical_qual(other.empirical_qual.load(std::memory_order_relaxed))
+        , num_mismatches(other.num_mismatches)
+        , num_observations(other.num_observations)
+        , valid(other.valid)
+    {}
+    RecalDatum& operator=(const RecalDatum& other)
+    {
+        if (this != &other) {
+            estimated_qual = other.estimated_qual;
+            empirical_qual.store(other.empirical_qual.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            num_mismatches = other.num_mismatches;
+            num_observations = other.num_observations;
+            valid = other.valid;
+        }
+        return *this;
+    }
     RecalDatum(long _num_observations, double numMismatches, double reportedQuality)
     {
-        // TODO: spdlog error.
         if (_num_observations < 0) throw std::invalid_argument("Invalid num_observations");
         if (numMismatches < 0.0) throw std::invalid_argument("Invalid num_mismatches");
         if (reportedQuality < 0.0) throw std::invalid_argument("Invalid estimated_qual");
         num_observations = _num_observations;
         num_mismatches = numMismatches * RECALDATUM_MULTIPLIER;
         estimated_qual = reportedQuality;
-        empirical_qual = RECALDATUM_UNINITIALIZED;
-        // calculate_empirical_qual(estimated_qual);
+        empirical_qual.store(RECALDATUM_UNINITIALIZED, std::memory_order_relaxed);
         valid = true;
     }
     double get_empirical_qual(double conditional_prior) const
     {
-        if (empirical_qual == RECALDATUM_UNINITIALIZED) {
-            calculate_empirical_qual(conditional_prior);
+        double cached = empirical_qual.load(std::memory_order_acquire);
+        if (cached == RECALDATUM_UNINITIALIZED) {
+            cached = calculate_empirical_qual(conditional_prior);
         }
-        return empirical_qual;
+        return cached;
     }
     double get_num_observations() const { return num_observations; }
     double get_num_mismatches() const { return num_mismatches / RECALDATUM_MULTIPLIER; }
 
 private:
-    void calculate_empirical_qual(double conditional_prior) const
+    double calculate_empirical_qual(double conditional_prior) const
     {
         // smoothing is one error and one non-error observation
         long mismatches = static_cast<long>(get_num_mismatches() + 0.5) + RECALDATUM_SMOOTHING_CONSTANT;
         long observations = static_cast<long>(get_num_observations() + RECALDATUM_SMOOTHING_CONSTANT * 2);
         double new_empirical_qual = empirical_quality_bayesian_estimate(observations, mismatches, conditional_prior);
-        empirical_qual = std::min(new_empirical_qual, (double)RECALDATUM_MAX_RECALIBRATED_Q_SCORE);
+        double clamped = std::min(new_empirical_qual, (double)RECALDATUM_MAX_RECALIBRATED_Q_SCORE);
+        empirical_qual.store(clamped, std::memory_order_release);
+        return clamped;
     }
 };
 
 struct RecalDatumArray
 {
-    RecalDatum* data;
+    RecalDatum* data{nullptr};
     std::vector<int> dims;
     std::vector<int> indices;
-    int current_dimention;
+    int current_dimention{0};
     void put_value(const RecalDatum value, const std::vector<int>& key)
     {
         if (key.size() != dims.size()) {

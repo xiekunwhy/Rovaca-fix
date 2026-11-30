@@ -85,7 +85,7 @@ void VariantAnnotatorEngine::vcf_init_genotype_annotations()
     _genotype_annotations.push_back(new DepthPerSampleHC{});
 }
 
-pVariant VariantAnnotatorEngine::annotate_context(pRefFragment ref, pVariant vc, pRALikelihoods likelihoods, int32_t db_offset,
+pVariant VariantAnnotatorEngine::annotate_context(pRefFragment ref, pVariant vc, pRALikelihoods likelihoods, int32_t& db_offset,
                                                   std::vector<bcf1_t*>* db_data, pMemoryPool pool)
 {
     CHECK_CONDITION_EXIT(nullptr == vc, "nullptr == vc");
@@ -99,23 +99,26 @@ pVariant VariantAnnotatorEngine::annotate_context(pRefFragment ref, pVariant vc,
     if (db_data) {
         std::pmr::vector<bcf1_t*> match_bcf{pool};
         int32_t data_len = static_cast<int32_t>(db_data->size());
-        int32_t vc_start = static_cast<int32_t>(vc->get_start());
-        int32_t pos_1base;
-        for (; db_offset < data_len; ++db_offset) {
-            pos_1base = db_data->at(db_offset)->pos + 1;
+        int64_t vc_start = vc->get_start();
+        int64_t pos_1base;
+        int32_t scan_offset = db_offset;
+        for (; scan_offset < data_len; ++scan_offset) {
+            pos_1base = db_data->at(scan_offset)->pos + 1;
+            if (pos_1base < vc_start) {
+                db_offset = scan_offset + 1;
+                continue;
+            }
             if (pos_1base > vc_start) {
                 break;
             }
-            if (pos_1base == vc_start) {
-                match_bcf.push_back(db_data->at(db_offset));
-            }
+            match_bcf.push_back(db_data->at(scan_offset));
         }
 
         if (!match_bcf.empty()) {
-            uint32_t max_possibility_rsid_len = 0;
+            uint32_t max_possibility_rsid_len = 1;
             std::for_each(match_bcf.begin(), match_bcf.end(), [&](bcf1_t* b) {
                 bcf_unpack(b, BCF_UN_STR);
-                max_possibility_rsid_len += strlen(b->d.id);
+                max_possibility_rsid_len += static_cast<uint32_t>(strlen(b->d.id)) + 1U;
             });
 
             pBases id = new ALLOC_FLEXIBLE_IN_POOL(pool, Bases, max_possibility_rsid_len, uint8_t) Bases{0};
@@ -130,8 +133,6 @@ pVariant VariantAnnotatorEngine::annotate_context(pRefFragment ref, pVariant vc,
                 }
 
                 pVariant rs_id_source_vc = Variant::create_dbsnp_source(b, pool);
-                CHECK_CONDITION_EXIT(rs_id_source_vc->get_tid() != vc->get_tid(), "dbsnp tid not equal at: rs_start=%ld, vc_start=%ld.",
-                                     rs_id_source_vc->get_tid(), vc->get_tid());
 
                 bool add_this_id = false;
                 std::pmr::vector<Event> vc_comp_list =

@@ -56,7 +56,7 @@ struct RegionSource
 {
     RegionSource() {}
 
-    RegionSource(std::shared_ptr<char> ref, int tid, int ref_len, std::vector<RegionResult> regions, int source_id, bool finish,
+    RegionSource(std::shared_ptr<char> ref, int tid, hts_pos_t ref_len, std::vector<RegionResult> regions, int source_id, bool finish,
                  std::shared_ptr<RegionResource> resource)
         : ref_(ref)
         , tid_(tid)
@@ -85,7 +85,7 @@ struct RegionSource
     std::shared_ptr<char> ref_;  // ref碱基(整条染色体)  不需要释放
     int tid_;                    //
     // ref长度
-    int ref_len_;
+    hts_pos_t ref_len_;
     /*
     VCF模式下：RegionResult的padding reads的空间占resource的BamDataPool总空间的一半，另外一半留给Genotype
     GVCF模式下：RegionResult的padding reads的空间占resource的BamDataPool总空间的1/4，另外3/4留给Genotype

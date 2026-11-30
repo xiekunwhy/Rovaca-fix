@@ -172,7 +172,15 @@ public:
 
     hts_pos_t find_best_suite(int tid, hts_pos_t pos);
 
-    void update_finish(int last_work_id) { record.last_work_id = last_work_id; }
+    void update_finish(int last_work_id)
+    {
+        record.last_work_id = last_work_id;
+        if (last_work_id < 0 || (record.current_work_id > record.last_work_id && record.current_work_id > 0)) {
+            finalize_on_eof();
+        }
+    }
+
+    void finalize_on_eof();
 
     bool is_finish() { return m_is_finish; }
 

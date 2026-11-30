@@ -4,6 +4,9 @@ if(${CMAKE_VERSION} VERSION_GREATER_EQUAL "3.27")
     cmake_policy(SET CMP0003 NEW)
     cmake_policy(SET CMP0144 NEW)
 endif()
+if(POLICY CMP0167)
+    cmake_policy(SET CMP0167 OLD)
+endif()
 
 include(GNUInstallDirs)
 
@@ -33,6 +36,9 @@ else()
     set(CMAKE_CXX_FLAGS "-Wall -Wextra -O3  -g -fPIC")
 endif()
 
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "13.0")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-dangling-reference")
+endif()
 set(MIN_BOOST_VERSION 1.69)
 # Boost is resolved in src/CMakeLists.txt with a system-first and local-fallback strategy.
 
@@ -57,8 +63,11 @@ endif()
 
 if(ENABLE_ASAN)
     include(asan)
-    message(STATUS "* * * * * * * * * * * Address Sanitizer Enabled * * * * * * * * * * *")
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=address")
+    message(STATUS "* * * * * * * * * * * Address & Undefined Sanitizer Enabled * * * * * * * * * * *")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=address,undefined -fno-omit-frame-pointer")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=address,undefined -fno-omit-frame-pointer")
+    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=address,undefined")
+    set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -fsanitize=address,undefined")
 endif()
 
 if(ENABLE_GOOGLE_TEST)
@@ -89,9 +98,15 @@ else()
              FILE_PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ)
         file(RENAME ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/libhts.so.1.18-1-g6dbcddf ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/libhts.so.3)
     endif()
+    if(EXISTS "${CMAKE_SOURCE_DIR}/libdeflate.so.0" AND NOT EXISTS "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/libdeflate.so.0")
+        file(COPY "${CMAKE_SOURCE_DIR}/libdeflate.so.0" DESTINATION "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}"
+             FILE_PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ)
+    endif()
 
     add_library(hts SHARED IMPORTED)
-    set_target_properties(hts PROPERTIES IMPORTED_LOCATION ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/libhts.so.3)
+    set_target_properties(hts PROPERTIES
+        IMPORTED_LOCATION ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/libhts.so.3
+        INTERFACE_LINK_OPTIONS "-Wl,-rpath-link,${CMAKE_LIBRARY_OUTPUT_DIRECTORY};-Wl,-rpath-link,${CMAKE_SOURCE_DIR}")
 endif()
 
 add_subdirectory(src)
