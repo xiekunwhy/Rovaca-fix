@@ -243,11 +243,13 @@ void HaplotypeCaller::init_args()
                 "    compression-level              = %d\n"
                 "    interval-padding               = %d\n"
                 "    emit-ref-confidence            = %s\n"
+                "    minimum-mapping-quality        = %d\n"
                 "    base-quality-score-threshold   = %d\n\n",
                 genotype_args->tool_name, MAIN_VERSION, rovaca_args_->run_pool_size(), gvcf_gq_bands.c_str(), rovaca_args_->max_reads_depth(),
                 pcr2str(hc_args->pairhmm_arguments_.pcr_option).c_str(), (rovaca_args_->inspect_reads() ? "true" : "false"),
                 (rovaca_args_->old_pairhmm_engine() ? "intel" : "rovaca"), rovaca_args_->compression_level(), rovaca_args_->interval_padding(),
-                erc2str(hc_args->referenceConfidenceMode).c_str(), rovaca_args_->base_quality_score_threshold());
+                erc2str(hc_args->referenceConfidenceMode).c_str(), rovaca_args_->minimum_mapping_quality(),
+                rovaca_args_->base_quality_score_threshold());
     }
     else if (hc_args->referenceConfidenceMode == ReferenceConfidenceMode::NONE) {
         fprintf(stdout,
@@ -261,11 +263,13 @@ void HaplotypeCaller::init_args()
                 "    compression-level              = %d\n"
                 "    interval-padding               = %d\n"
                 "    emit-ref-confidence            = %s\n"
+                "    minimum-mapping-quality        = %d\n"
                 "    base-quality-score-threshold   = %d\n\n",
                 genotype_args->tool_name, MAIN_VERSION, rovaca_args_->run_pool_size(), rovaca_args_->max_reads_depth(),
                 pcr2str(hc_args->pairhmm_arguments_.pcr_option).c_str(), (rovaca_args_->inspect_reads() ? "true" : "false"),
                 (rovaca_args_->old_pairhmm_engine() ? "intel" : "rovaca"), rovaca_args_->compression_level(), rovaca_args_->interval_padding(),
-                erc2str(hc_args->referenceConfidenceMode).c_str(), rovaca_args_->base_quality_score_threshold());
+                erc2str(hc_args->referenceConfidenceMode).c_str(), rovaca_args_->minimum_mapping_quality(),
+                rovaca_args_->base_quality_score_threshold());
     }
     fflush(stdout);
 }
